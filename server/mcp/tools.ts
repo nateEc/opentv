@@ -840,7 +840,7 @@ export async function importProjectAssetAndAttach(
   }
 
   let asset: AssetItem;
-  let createdNewAsset = false;
+  let discardOnFailure = false;
   let publishCover: (() => Promise<void>) | undefined;
 
   if (sourcePath) {
@@ -885,7 +885,7 @@ export async function importProjectAssetAndAttach(
       durationSec,
       source: 'uploaded',
     });
-    createdNewAsset = true;
+    discardOnFailure = true;
   } else {
     const absExisting = await projectStore.resolveAssetAbsolutePath(projectId, assetRelativePath);
     const info = await stat(absExisting);
@@ -924,10 +924,7 @@ export async function importProjectAssetAndAttach(
             const existing = current.nodes[idx]!;
             const bucket = input.attachTarget === 'output' ? 'outputAssets' : 'inputAssets';
             const prevList = existing.data[bucket] ?? [];
-            const nextList = [
-              ...prevList.filter((item) => item.relativePath !== ref.relativePath),
-              ref,
-            ];
+            const nextList = [...prevList.filter(item => item.relativePath !== ref.relativePath), ref];
             const nextNode: CanvasNode = {
               ...existing,
               data: {
@@ -955,12 +952,15 @@ export async function importProjectAssetAndAttach(
           };
           return { patch: { nodes: [...current.nodes, newNode] }, meta: newNode };
         },
-        input.expectedRevision ? { expectedRevision: input.expectedRevision } : undefined,
+        {
+          expectedRevision: input.expectedRevision || undefined,
+          onCanvasCommit() { discardOnFailure = false; },
+        },
       );
       touchedCanvas = mutated.canvas;
       touchedNode = mutated.meta;
     } catch (error) {
-      if (createdNewAsset) {
+      if (discardOnFailure) {
         await projectStore.deleteAsset(projectId, asset.relativePath).catch(() => undefined);
       }
       throw error;
