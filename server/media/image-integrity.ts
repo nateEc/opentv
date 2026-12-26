@@ -2,6 +2,7 @@ import { createReadStream } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createInflate } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { createWriteStream, mkdtemp, rename, rm } from '../projects/project-files.ts';
 
@@ -111,15 +112,15 @@ const pngEnd = Buffer.from('0000000049454e44ae426082', 'hex');
 
 // Follow chunk lengths so neither padding after IEND nor marker bytes inside
 // an earlier payload affect completeness. The decoder validates image data.
-export async function pngStreamEnd(
+async function* pngChunks(
   readAt: (position: number) => Promise<Buffer>,
   size: number,
   signal?: AbortSignal,
   header?: Buffer,
-): Promise<number> {
+) {
   let start = 0;
   let window = header ?? await readAt(start);
-  if (!window.subarray(0, pngSignature.length).equals(pngSignature)) return 0;
+  if (!window.subarray(0, pngSignature.length).equals(pngSignature)) return;
   let position = pngSignature.length;
   let sawData = false;
   while (position <= size - 12) {
@@ -128,19 +129,89 @@ export async function pngStreamEnd(
     if (position + 12 > start + window.length) {
       start = position;
       window = await readAt(start);
-      if (window.length < 12) return 0;
+      if (window.length < 12) return;
     }
     const offset = position - start;
     const length = window.readUInt32BE(offset);
-    if (length > 0x7fffffff || length > size - position - 12) return 0;
+    if (length > 0x7fffffff || length > size - position - 12) return;
     const type = window.toString('latin1', offset + 4, offset + 8);
     if (type === 'IEND') {
-      return sawData && window.subarray(offset, offset + 12).equals(pngEnd) ? position + 12 : 0;
+      if (sawData && window.subarray(offset, offset + 12).equals(pngEnd)) yield { type, position, length };
+      return;
     }
-    if (type === 'IDAT') sawData = true;
+    if (type === 'IDAT') {
+      sawData = true;
+      yield { type, position, length };
+    }
     position += length + 12;
   }
+}
+
+export async function pngStreamEnd(
+  readAt: (position: number) => Promise<Buffer>,
+  size: number,
+  signal?: AbortSignal,
+  header?: Buffer,
+): Promise<number> {
+  for await (const chunk of pngChunks(readAt, size, signal, header)) {
+    if (chunk.type === 'IEND') return chunk.position + 12;
+  }
   return 0;
+}
+
+// Each nonempty scanline starts with a filter byte. In Adam7 each pass
+// rounds its own packed rows up to whole bytes (PNG sections 7 and 8).
+function pngScanlineBytes(header: Buffer): number {
+  if (header.length < 33 || header.readUInt32BE(8) !== 13 || header.toString('latin1', 12, 16) !== 'IHDR') return 0;
+  const width = header.readUInt32BE(16), height = header.readUInt32BE(20);
+  const channels = [1, 0, 3, 1, 2, 0, 4][header[25]];
+  const depth = header[24];
+  if (!width || !height || width * height > 50_000_000 || !channels ||
+      ![1, 2, 4, 8, 16].includes(depth) || header[28] > 1) return 0;
+  // Starting column and row, then column and row stride.
+  const passes = header[28] === 0 ? [[0, 0, 1, 1]] : [
+    [0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4],
+    [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2],
+  ];
+  let bytes = 0;
+  for (const [x, y, dx, dy] of passes) {
+    if (x >= width || y >= height) continue;
+    const columns = Math.ceil((width - x) / dx);
+    bytes += Math.ceil((height - y) / dy) * (1 + Math.ceil(columns * channels * depth / 8));
+  }
+  return bytes;
+}
+
+// Some decoders silently fill missing pixels. Stream all IDAT chunks
+// through one inflater and require both the zlib trailer and every row.
+async function portraitPngEnd(handle: FileHandle, size: number) {
+  const readAt = (position: number) => readMediaWindow(handle, size, position);
+  const header = await readAt(0);
+  let remaining = pngScanlineBytes(header);
+  if (!remaining) return 0;
+  let end = 0;
+  async function* compressed() {
+    for await (const chunk of pngChunks(readAt, size, undefined, header)) {
+      if (chunk.type === 'IEND') {
+        end = chunk.position + 12;
+        return;
+      }
+      const limit = chunk.position + 8 + chunk.length;
+      for (let pos = chunk.position + 8; pos < limit;) {
+        const data = await readMediaWindow(handle, limit, pos);
+        if (!data.length) throw new Error('Truncated PNG chunk');
+        yield data;
+        pos += data.length;
+      }
+    }
+  }
+  await pipeline(compressed(), createInflate(), async chunks => {
+    for await (const data of chunks) {
+      remaining -= data.length;
+      if (remaining < 0) throw new Error('Excess PNG image data');
+    }
+  });
+  return remaining === 0 ? end : 0;
 }
 
 // png_pipe treats padding as another frame. Only stage the verified PNG
@@ -174,7 +245,10 @@ export async function writePortrait(
     if (/\[(?:error|fatal|panic)\]/i.test(stderr)) throw new Error('Incomplete or corrupt image data');
     await rename(staged, output);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    // Cleanup must neither undo a published portrait nor mask a decoder failure.
+    await rm(dir, { recursive: true, force: true }).catch((error: NodeJS.ErrnoException) => {
+      console.warn('Could not remove portrait staging directory', error.code ?? 'unknown');
+    });
   }
 }
 
@@ -185,7 +259,7 @@ async function withPortraitSource<T>(
   const handle = await open(file, 'r');
   try {
     const { size } = await handle.stat();
-    const end = await pngStreamEnd(position => readMediaWindow(handle, size, position), size);
+    const end = await portraitPngEnd(handle, size);
     if (!end) throw new Error('Incomplete or truncated image container');
     if (end < size) return await withPngPayload(handle, end, convert);
     return convert(file);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import files, { mkdtemp, readFile, rm } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import { PassThrough } from 'node:stream';
@@ -163,6 +164,31 @@ test('cast route registers a reusable material and an accessible portrait', asyn
   assert.ok((await photo.arrayBuffer()).byteLength);
   assert.equal(f.images.length, 1);
   assert.deepEqual(await f.store.listProjects(), []);
+});
+
+test('a busy staging directory after publishing does not orphan the saved portrait', async t => {
+  const f = await fixture(t);
+  const remove = files.rm;
+  const cleanup = t.mock.method(files, 'rm', async (...args: Parameters<typeof remove>) => {
+    if (path.basename(String(args[0])).startsWith('.opentv-portrait-')) {
+      throw Object.assign(new Error(String(args[0])), { code: 'EBUSY' });
+    }
+    return remove(...args);
+  });
+  const warnings = t.mock.method(console, 'warn', () => {});
+  syncBuiltinESMExports();
+  try {
+    const cast = await f.request('cast/generate', { description: 'A pilot', name: 'Pilot' }, 201);
+    const library = await f.request('library?kind=character&q=pilot');
+    assert.ok(library.items.some((item: { id: string }) => item.id === cast.item.id));
+    assert.equal((await f.app.request(cast.item.imageUrl)).status, 200);
+    const messages = warnings.mock.calls.map(call => call.arguments.join(' ')).join('\n');
+    assert.match(messages, /EBUSY/);
+    assert.ok(!messages.includes(f.root));
+  } finally {
+    cleanup.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('direct URLs stream media by MIME, reject private redirects and enforce size before saving', async t => {
