@@ -3,7 +3,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ffmpegMedia, type StitchOptions } from '../server/media/ffmpeg.ts';
+import { editShot, manualScript } from '../web/src/components/canvas/nodes/scriptShotEdit.ts';
+import { buildSrtFromShots, ffmpegMedia, type StitchOptions } from '../server/media/ffmpeg.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { createServer } from './fixtures/server.ts';
 import { VALID_MP4_BUFFER, VALID_PNG_BUFFER, VALID_WAV_BUFFER } from './fixtures/media.ts';
@@ -23,7 +24,7 @@ test('localization template reuses one take and burns each dub into its own cut 
 
   const voices = new Map<string, string>();
   const dubs = new Map<string, string>();
-  const cuts: string[] = [];
+  const cuts: { spoken: string; captions: string[] }[] = [];
   const sources: string[] = [];
   t.mock.method(ffmpegMedia, 'stitchClips', async (options: StitchOptions) => {
     const { clips, keepClipAudio, burnSubtitles, subtitlesSrt, outputPath } = options;
@@ -32,8 +33,7 @@ test('localization template reuses one take and burns each dub into its own cut 
     assert.equal(burnSubtitles, true);
     const spoken = dubs.get(clips[0].path);
     assert.ok(spoken);
-    assert.deepEqual(subtitlesSrt?.trim().split(/\r?\n/).slice(2), [spoken]);
-    cuts.push(spoken);
+    cuts.push({ spoken, captions: subtitlesSrt?.trim().split(/\r?\n/).slice(2) ?? [] });
     await writeFile(outputPath, VALID_MP4_BUFFER);
     return { outputPath, width: 720, height: 1280, durationSec: 5, hasAudio: true, sizeBytes: VALID_MP4_BUFFER.length };
   });
@@ -78,5 +78,23 @@ test('localization template reuses one take and burns each dub into its own cut 
   assert.equal(takes, 1);
   assert.equal(sources.length, 4);
   assert.equal(new Set(sources).size, 1);
-  assert.deepEqual(cuts.sort(), lines.sort());
+  assert.deepEqual(cuts.map(cut => cut.spoken).sort(), lines.sort());
+  for (const cut of cuts) assert.deepEqual(cut.captions, [cut.spoken]);
+
+  // Clear only the subtitle in the shot editor. Re-export using the same dubbed clips.
+  for (const script of canvas.nodes.filter(n => n.type === 'script')) {
+    const shot = script.data.scriptShots![0];
+    const cleared = editShot(shot, { ...shot, dialogue: '' });
+    assert.ok(cleared);
+    await server.store.updateNode(project.id, canvas.id, script.id, { data: manualScript([cleared]) });
+  }
+  const original = cuts.splice(0);
+  for (const cut of canvas.nodes.filter(n => n.type === 'editor')) {
+    await executor.runNode(project.id, canvas.id, cut.id);
+  }
+  assert.deepEqual(cuts, original.map(({ spoken }) => ({ spoken, captions: [] })));
+});
+
+test('ordinary shots still use scene captions when dialogue is empty', () => {
+  assert.match(buildSrtFromShots([{ scene: 'Arrivals', dialogue: '' }]), /Arrivals/);
 });

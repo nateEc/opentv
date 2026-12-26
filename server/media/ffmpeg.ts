@@ -1,7 +1,7 @@
 import { copyFile, mkdir, mkdtemp, rename, rm, writeFile } from '../projects/project-files.ts';
 import { renderCaptions } from './appkit-captions.ts';
 import { incomingTransition, transitionDurationSec } from '../../shared/editor-transition.ts';
-import type { SubtitleStyleKind } from '../../shared/types.ts';
+import type { ShotCaption, SubtitleStyleKind } from '../../shared/editor-subtitle.ts';
 import { editorAss } from './editor-captions.ts';
 import { probeEncoder, videoEncoderArgs } from './h264-encoder.ts';
 import { hasCompleteStillImage, type StillImageDemuxer } from './image-integrity.ts';
@@ -134,8 +134,7 @@ export function buildSrtFromCues(cues: SubtitleCue[]): string {
 }
 
 export function buildSrtFromShots(
-  shots: Array<{ dialogue?: string; scene?: string; durationSec?: number;
-    lines?: { startSec: number; endSec: number; text: string }[] }>,
+  shots: Array<ShotCaption & { scene?: string; durationSec?: number; lines?: SubtitleCue[] }>,
   clipDurations: number[] = [],
 ): string {
   const cues: SubtitleCue[] = [];
@@ -155,7 +154,8 @@ export function buildSrtFromShots(
       cursor += dur;
       continue;
     }
-    const text = (shot.dialogue || shot.scene || '').trim();
+    const fallback = shot.subtitleSource === 'dialogue' ? '' : shot.scene;
+    const text = (shot.dialogue || fallback || '').trim();
     if (text) {
       cues.push({
         startSec: cursor,
