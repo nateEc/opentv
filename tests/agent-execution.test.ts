@@ -448,3 +448,43 @@ test('OPEND-7499: a missing still in a mixed edit blocks before video dispatch',
   await assert.rejects(executor.runWorkflow(...ids, { all: true }), { code: 'media_input_missing' });
   assert.deepEqual(calls, []);
 });
+
+for (const guarded of [false, true]) {
+  test('a canvas edit during cast extraction ' + (guarded ? 'rejects a stale revision' : 'survives the new sheet'), async t => {
+    const { root, ids, store, providers, revision } = await setup(t);
+    const editor = new ProjectStore(root);
+    providers.generateText = async () => ({ text: '{"entities":[{"name":"Mira","kind":"character"}]}', model: 'text' });
+    // The editor saves after text generation, while the sheet's image model is being resolved.
+    providers.resolveNodeModelBinding = async () => {
+      const current = await editor.getCanvas(...ids);
+      const [a, , c] = current.nodes;
+      assert.ok(a && c);
+      await editor.updateCanvas(...ids, {
+        nodes: [
+          { ...a, position: { x: 50, y: 90 }, data: { ...a.data, prompt: 'revised' } }, c,
+          { id: 'note', type: 'text', position: { x: 20, y: 10 }, data: { nodeType: 'text', status: 'idle', label: 'Note' } },
+        ],
+        edges: [{ id: 'a-note', source: 'a', target: 'note' }],
+      });
+      return { model: 'portrait', providerId: 'fixture' };
+    };
+    const extract = extractProjectEntities(store, providers, ids[0], {
+      text: 'Mira arrives.', canvasId: ids[1], createCharacterNodes: true, createMaterialPresets: false,
+      expectedRevision: guarded ? revision : undefined,
+    });
+    const result = guarded ? await assert.rejects(extract, CanvasRevisionConflictError) : await extract;
+    const saved = await editor.getCanvas(...ids);
+    assert.deepEqual(saved.nodes.map(n => n.id), ['a', 'c', 'note', ...(result?.createdNodes.map(n => n.id) ?? [])]);
+    assert.deepEqual(saved.nodes[0]?.position, { x: 50, y: 90 });
+    assert.equal(saved.nodes[0]?.data.prompt, 'revised');
+    assert.deepEqual(saved.edges.map(edge => edge.id), ['a-note']);
+    if (result) {
+      assert.equal(result.createdNodes.length, 1);
+      assert.equal(result.createdNodes[0]?.data.model, 'portrait');
+      assert.equal(result.entities[0]?.refNodeId, result.createdNodes[0]?.id);
+      assert.equal(result.canvas?.revision, saved.revision);
+    } else {
+      assert.equal((await editor.getProject(ids[0])).entities?.length ?? 0, 0);
+    }
+  });
+}

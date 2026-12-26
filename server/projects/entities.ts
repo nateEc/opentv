@@ -278,7 +278,6 @@ ${sourceText}
     const charImgBinding = await providers
       .resolveNodeModelBinding?.({ nodeType: 'image', mode: 'text-to-image', aspectRatio: '16:9' })
       .catch(() => undefined);
-    const newNodes: CanvasNode[] = [];
     for (let i = 0; i < characters.length; i++) {
       const char = characters[i];
       if (char.refNodeId && canvas.nodes.some((n) => n.id === char.refNodeId)) {
@@ -305,15 +304,17 @@ ${sourceText}
         },
       };
       char.refNodeId = nodeId;
-      newNodes.push(node);
       createdNodes.push(node);
     }
 
-    if (newNodes.length > 0) {
+    if (createdNodes.length > 0) {
       opts.signal?.throwIfAborted();
-      canvas = await store.updateCanvas(project.id, canvas.id, {
-        nodes: [...canvas.nodes, ...newNodes],
+      // Studio may save edits during generation or model lookup. Append under the project lock.
+      const saved = await store.mutateCanvas(project.id, canvas.id, current => {
+        opts.signal?.throwIfAborted();
+        return { patch: { nodes: [...current.nodes, ...createdNodes] }, meta: undefined };
       }, { expectedRevision: opts.expectedRevision });
+      canvas = saved.canvas;
       emitEvent({
         type: 'canvas:updated',
         projectId: project.id,
