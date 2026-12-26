@@ -3,6 +3,7 @@ import { scultaSetup } from './sculta-setup.ts';
 import referenceLinkCopy from '../../../shared/reference-link-copy.json' with { type: 'json' };
 import { compatibleFailureCopy } from '../../../shared/compatible-failure.ts';
 import { modelAdviceCopy } from '../../../shared/model-advice-copy.ts';
+import { zhBreakdown } from './remake-breakdown.ts';
 import { zhRemakeInput } from './remake-input.ts';
 import { mcpZh } from './mcp-session.ts';
 import { zhTelemetry } from './telemetry.ts';
@@ -650,6 +651,7 @@ export const zh = {
   },
   remake: {
     studio: {
+      guide: zhBreakdown,
       editedPortraitAuto: '编辑过的写实人像可能触发当前视频模型的审核，自动拍摄已暂停。请在模型设置中换用其他模型，或手动指定当前模型。',
       editedPortraitFixed: '如果首帧包含编辑过的写实人像，当前模型可能拒绝生成。建议先试拍或更换视频模型。',
       title: '短剧改编',

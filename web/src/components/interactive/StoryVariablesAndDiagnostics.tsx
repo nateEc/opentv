@@ -1,3 +1,4 @@
+import { getTranslations } from '@/i18n';
 import type { Locale } from '@/i18n/locale';
 import { getInteractiveStudioCopy } from '@/i18n/interactive-studio';
 import { useState } from 'react';
@@ -39,6 +40,7 @@ function Cast({ story, projectAssets, onChangeStory, onFocusNode, locale }: Stor
   const copy = getInteractiveStudioCopy(locale).diagnostics;
   const { production = {}, cast = [] } = story;
   const models = useProductionModels();
+  const guide = getTranslations(locale).remake.studio.guide;
   const images = (projectAssets ?? []).filter(asset => asset.kind === 'image' && asset.projectId === story.projectId && asset.relativePath);
   const portraits = new Map(images.map(asset => [asset.relativePath, asset]));
   const settings = (patch: Partial<StoryProductionSettings>) => onChangeStory({ ...story, production: { ...production, ...patch } });
@@ -51,7 +53,7 @@ function Cast({ story, projectAssets, onChangeStory, onFocusNode, locale }: Stor
     });
   }
   function modelField(key: 'imageModel' | 'videoModel', label: string) {
-    const options = models[key].map(modelOption);
+    const options = models[key].map(m => modelOption(m, guide));
     return <div className="otv-ig-field">{label}
       <SelectDropdown variant="outline" ariaLabel={label} value={production[key] ?? ''} disabled={!options.length}
         placeholder={options.length ? copy.selectModel : copy.noModels}

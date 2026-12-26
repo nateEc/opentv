@@ -32,7 +32,6 @@ import { useStore } from 'zustand';
 import { useNavigate } from 'react-router';
 import type {
   AdaptAnalysis,
-  AdaptBeatStage,
   AdaptCharacter,
   AdaptDraft,
   AdaptRelationship,
@@ -101,29 +100,6 @@ const reviewReason = {
   malformed: '自动复核结果无法读取',
   provider: '复核服务暂不可用',
 };
-
-const STAGE_LABEL: Record<AdaptBeatStage, string> = {
-  hook: '黄金钩子',
-  setup: '建立局势',
-  escalation: '矛盾升级',
-  twist: '高能反转',
-  climax: '情绪爆发',
-  cliffhanger: '悬念收尾',
-  resolution: '故事收束',
-};
-
-const RUN_STAGE_LABEL: Record<AdaptRunSummary['stage'], string> = {
-  drafted: '剧本草稿',
-  ready: '已开拍',
-};
-
-const DIRECTION_TAGS = [
-  '豪门真假千金反转',
-  '校园奇幻时间循环',
-  '末世庇护所信任博弈',
-  '悬疑刑侦双强破案',
-  '轻喜沙雕反套路',
-];
 
 interface BootTarget {
   id: string;
@@ -301,6 +277,7 @@ function RelationshipGraph({
   onSelectChar: (id: string | null) => void;
   characterPortraits: Map<string, string>;
 }) {
+  const guide = useI18n().remake.studio.guide;
   const uid = useId().replace(/:/g, '');
   const svgRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<{
@@ -477,7 +454,7 @@ function RelationshipGraph({
             icon={<RotateCcw size={12} aria-hidden="true" />}
             onClick={() => setOverrides({})}
           >
-            重置布局
+            {guide.reset}
           </Button>
         </div>
       )}
@@ -487,7 +464,7 @@ function RelationshipGraph({
         className="adp-graph-svg"
         viewBox={`0 0 ${GRAPH_W} ${graphH}`}
         role="group"
-        aria-label="人物关系图"
+        aria-label={guide.map}
         data-dragging={draggingId !== null}
       >
         <defs>
@@ -559,7 +536,7 @@ function RelationshipGraph({
               data-dimmed={Boolean(focus) && !active}
               role="button"
               tabIndex={0}
-              aria-label={`${nameOf(edge.rel.from)} 对 ${nameOf(edge.rel.to)}：${edge.rel.label}`}
+              aria-label={guide.edge(nameOf(edge.rel.from), nameOf(edge.rel.to), edge.rel.label)}
               aria-pressed={selectedRelIdx === edge.index}
               onPointerEnter={() => setHoveredRelIdx(edge.index)}
               onPointerLeave={() => setHoveredRelIdx(null)}
@@ -687,21 +664,21 @@ function RelationshipGraph({
             </div>
             <dl className="adp-inspector-facts">
               <div>
-                <dt>外貌</dt>
+                <dt>{guide.appearance}</dt>
                 <dd title={focusChar.appearance}>{focusChar.appearance}</dd>
               </div>
               <div>
-                <dt>动机</dt>
+                <dt>{guide.motivation}</dt>
                 <dd title={focusChar.motivation}>{focusChar.motivation}</dd>
               </div>
               <div>
-                <dt>弧光</dt>
+                <dt>{guide.arc}</dt>
                 <dd title={focusChar.arc}>{focusChar.arc}</dd>
               </div>
             </dl>
           </>
         ) : (
-          <p className="adp-inspector-hint">点击人物或关系线查看详情，拖动卡片可以调整布局。</p>
+          <p className="adp-inspector-hint">{guide.mapHint}</p>
         )}
       </div>
     </div>
@@ -726,6 +703,7 @@ function StoryTensionCurve({
   activeShotIdx: number | null;
   onSelectShot: (idx: number) => void;
 }) {
+  const guide = useI18n().remake.studio.guide;
   const uid = useId().replace(/:/g, '');
   const { points, lineD, areaD, columnW } = useMemo(() => {
     const padX = 48;
@@ -751,7 +729,7 @@ function StoryTensionCurve({
   }, [shots]);
 
   return (
-    <svg className="adp-curve" viewBox={`0 0 ${CURVE_W} ${CURVE_H}`} role="group" aria-label="情绪张力曲线">
+    <svg className="adp-curve" viewBox={`0 0 ${CURVE_W} ${CURVE_H}`} role="group" aria-label={guide.tension}>
       <defs>
         <linearGradient id={`${uid}-wash`} x1="0" y1="0" x2="0" y2="1">
           <stop className="adp-curve-wash-top" offset="0%" />
@@ -790,7 +768,7 @@ function StoryTensionCurve({
             <circle className="adp-curve-dot" cx={pt.x} cy={pt.y} r={active ? 5 : 3.5} />
             {pt.shot.stage && (
               <text className="adp-curve-stage" x={pt.x} y={pt.y - 14} textAnchor="middle">
-                {STAGE_LABEL[pt.shot.stage]}
+                {guide.stage[pt.shot.stage]}
               </text>
             )}
             <text className="adp-curve-index" x={pt.x} y={CURVE_BASE + 22} textAnchor="middle">
@@ -815,9 +793,10 @@ function BreakdownPanel({ label, children }: { label: string; children: React.Re
 
 export function AdaptStudio() {
   const navigate = useNavigate();
-  const { app, home, creationFailure, remake: { studio: t } } = useI18n();
+  const { app, home, fileSeparator, creationFailure, remake: { studio: t } } = useI18n();
   const locale = useAppStore(s => s.locale);
   const isZh = locale === 'zh-CN';
+  const { guide } = t;
   const steps = [t.breakdown, t.cast, t.shoot];
   const videoUrlRef = useRef<HTMLTextAreaElement>(null);
   const storyRef = useRef<HTMLTextAreaElement>(null);
@@ -1341,7 +1320,7 @@ export function AdaptStudio() {
       ]);
       setUseCustomOnly(false);
       setSelectedSugId(suggestions[0]?.id ?? '');
-      pushToast('已为你换上一批全新的 3 套改编方向', 'success');
+      pushToast(guide.refreshDone, 'success');
     } catch (err) {
       setDraftError(localizedRemakeError(err, t.linkErrors) ?? creationFailure.analysis);
     } finally {
@@ -1352,7 +1331,7 @@ export function AdaptStudio() {
   const handleDraftScript = async () => {
     if (!analysis || drafting || !scriptVideo) return;
     if (useCustomOnly && !customDirection.trim()) {
-      setDraftError('你选择了「自己写改编方向」，请先写下你的改编故事或题材方向。');
+      setDraftError(guide.required);
       return;
     }
     setDrafting(true);
@@ -1384,12 +1363,12 @@ export function AdaptStudio() {
       refreshRuns(analysis.id);
       pushToast(
         runs.length > 0
-          ? `已另存为新的改编版「${result.adaptedTitle}」，之前的 ${runs.length} 个改编版原样保留`
-          : `已生成 ${result.characters.length} 个角色槽位与 ${result.shots.length} 镜改编剧本，可先定妆再开拍`,
+          ? guide.saved(result.adaptedTitle, runs.length)
+          : guide.created(result.characters.length, result.shots.length),
         'success',
       );
     } catch (err) {
-      setDraftError(remakeErrorMessage(err, '生成改编剧本草案失败，请重试。'));
+      setDraftError(remakeErrorMessage(err, guide.draftFailed));
     } finally {
       setDrafting(false);
     }
@@ -2038,11 +2017,11 @@ export function AdaptStudio() {
   const portraitModelPicker = (char?: AdaptedCharacterSpec) => (
     <SelectDropdown size="sm" className="adp-cast-model"
       searchableModel={{ defaultId: defaults.imageModel, historyKey: 'adapt-imageModel' }}
-      ariaLabel={char ? `为${char.name}更换生图模型` : '定妆模型'}
+      ariaLabel={char ? guide.changeImage(char.name) : guide.castModel}
       testId={char ? 'adapt-cast-change-' + char.id : 'adapt-cast-model'}
       value={production.imageModel} disabled={castBusy || !castModels.length}
-      placeholder={castModels.length ? '请选择生图模型' : '暂无可用生图模型'}
-      options={castModels.map(m => char ? { ...modelOption(m), shortLabel: '换模型' } : modelOption(m))}
+      placeholder={castModels.length ? guide.pickImage : guide.noImage}
+      options={castModels.map(m => char ? { ...modelOption(m, guide), shortLabel: guide.swap } : modelOption(m, guide))}
       onValueChange={imageModel => {
         setPreferences({ ...chosen, imageModel });
         setBuildError(null);
@@ -2118,42 +2097,38 @@ export function AdaptStudio() {
           <section className="adp-block">
             <div className="adp-lead">
               <span className="adp-kicker">
-                原片拆解 · {t.kind[analysis.sourceKind]} · {analysis.aspectRatio}
+                {guide.source} · {analysis.sourceKind === 'upload' ? guide.upload : t.kind[analysis.sourceKind]} · {analysis.aspectRatio}
               </span>
               <h1 className="adp-lead-title">{analysis.sourceTitle}</h1>
               <p className="adp-lead-text">{analysis.logline}</p>
               {evidence && (
                 <div className="adp-note" data-testid="adapt-selection">
-                  原片 {sourceClock(evidence.sourceDurationSec)} ·
-                  {evidence.sourceDurationSec - (analysis.durationSec ?? 0) > 0.1 ? ' 分析区间 ' : ' 全片分析 '}
-                  {evidence.ranges.map(r => sourceClock(r.startSec) + '–' + sourceClock(r.endSec)).join('、')}
-                  {' · '}{evidence.audioSent ? '画面与原声' : '仅画面'}
-                  {evidence.captionCount > 0 && '及字幕'}
+                  {guide.original} {sourceClock(evidence.sourceDurationSec)} ·
+                  {evidence.sourceDurationSec - (analysis.durationSec ?? 0) > 0.1 ? ` ${guide.range} ` : ` ${guide.full} `}
+                  {evidence.ranges.map(r => sourceClock(r.startSec) + '–' + sourceClock(r.endSec)).join(fileSeparator)}
+                  {' · '}{evidence.audioSent ? guide.pictureSound : guide.picture}
+                  {evidence.captionCount > 0 && guide.captions}
                   {evidence.audioFallback && <div>
-                    {{
-                      unavailable: '当前未检测到可用的音画模型', 'no-track': '原片没有音轨',
-                      failed: '本次音画分析未成功', timeout: '音画分析超时',
-                      incomplete: '音画分析未能得到完整时间轴', truncated: '音画分析结果被截断',
-                    }[evidence.audioFallback]}
-                    {evidence.captionCount ? '，已依据画面和可辨字幕拆解。' : '，已依据画面拆解。'}
-                    {evidence.audioFallback !== 'no-track' && '请核对人物对白，可在改编方向里补充关键信息。'}
+                    {guide.fallback[evidence.audioFallback]}
+                    {evidence.captionCount ? guide.withText : guide.withoutText}
+                    {evidence.audioFallback !== 'no-track' && guide.review}
                   </div>}
-                  {evidence.adaptationFocus && <div>改编建议 · {evidence.adaptationFocus}</div>}
+                  {evidence.adaptationFocus && <div>{guide.focus} · {evidence.adaptationFocus}</div>}
                   {evidence.selectionReason && <div>{evidence.selectionReason}</div>}
                 </div>
               )}
               {!evidence && analysis.sourceKind !== 'story' && (
-                <p className="adp-note">这是旧版拆解，可能未覆盖完整原片。重新拆解可分析完整原片。</p>
+                <p className="adp-note">{guide.legacy}</p>
               )}
             </div>
 
             <dl className="adp-formula">
               {(
                 [
-                  { label: '开场钩子', value: analysis.viralFormula.openingHook },
-                  { label: '核心冲突', value: analysis.viralFormula.coreConflict },
-                  { label: '反转高潮', value: analysis.viralFormula.turningPoint },
-                  { label: '节奏密度', value: analysis.viralFormula.pacingNote },
+                  { label: guide.opening, value: analysis.viralFormula.openingHook },
+                  { label: guide.conflict, value: analysis.viralFormula.coreConflict },
+                  { label: guide.turn, value: analysis.viralFormula.turningPoint },
+                  { label: guide.pace, value: analysis.viralFormula.pacingNote },
                 ] as const
               ).map((item, idx) => (
                 <div key={item.label} className="adp-formula-item">
@@ -2170,9 +2145,9 @@ export function AdaptStudio() {
           <section className="adp-block">
             <div className="adp-block-head">
               <div className="adp-heading">
-                <h2 className="adp-section-title">人物关系</h2>
+                <h2 className="adp-section-title">{guide.relationships}</h2>
                 <span className="adp-note">
-                  {analysis.characters.length} 位人物 · {analysis.relationships.length} 组关系
+                  {guide.links(analysis.characters.length, analysis.relationships.length)}
                 </span>
               </div>
             </div>
@@ -2190,20 +2165,20 @@ export function AdaptStudio() {
             <section className="adp-block">
               <div className="adp-block-head">
                 <div className="adp-heading">
-                  <h2 className="adp-section-title">{evidence ? '剧情节奏' : '原片节奏'}</h2>
-                  <span className="adp-note">{analysis.beats.length} 拍{evidence && ' · 时间从分析区间起点计算'}</span>
+                  <h2 className="adp-section-title">{evidence ? guide.storyRhythm : guide.sourceRhythm}</h2>
+                  <span className="adp-note">{guide.beats(analysis.beats.length)}{evidence && guide.relative}</span>
                 </div>
               </div>
               <div className="adp-beats">
                 {analysis.beats.map((b) => (
                   <article key={b.index} className="adp-beat" data-frameless={!b.frameUrl}>
                     {b.frameUrl && (
-                      <img className="adp-beat-frame" src={b.frameUrl} alt={`第 ${b.index} 拍画面`} loading="lazy" />
+                      <img className="adp-beat-frame" src={b.frameUrl} alt={guide.frame(b.index)} loading="lazy" />
                     )}
                     <div className="adp-beat-head">
                       <span className="adp-beat-index">{String(b.index).padStart(2, '0')}</span>
                       <span>{b.timeRange}</span>
-                      <span className="adp-beat-stage">{STAGE_LABEL[b.stage]}</span>
+                      <span className="adp-beat-stage">{guide.stage[b.stage]}</span>
                     </div>
                     <p className="adp-beat-summary" title={b.summary}>
                       {b.summary}
@@ -2218,14 +2193,14 @@ export function AdaptStudio() {
             <section className="adp-block" data-testid="adapt-runs">
               <div className="adp-block-head">
                 <div className="adp-heading">
-                  <h2 className="adp-section-title">本片的改编版（{runs.length}）</h2>
-                  <span className="adp-note">点开任意一版继续；再改一版不会覆盖它们</span>
+                  <h2 className="adp-section-title">{guide.versions(runs.length)}</h2>
+                  <span className="adp-note">{guide.resume}</span>
                 </div>
               </div>
               <div className="adp-runs">
                 {runs.map((run) => {
                   const current = run.runId === activeRunId;
-                  const title = (current && draft?.adaptedTitle) || run.adaptedTitle || '未命名改编版';
+                  const title = (current && draft?.adaptedTitle) || run.adaptedTitle || t.untitledRun;
                   const opening = loadingRunId === run.runId;
                   return (
                     <Button
@@ -2246,11 +2221,11 @@ export function AdaptStudio() {
                         </span>
                         <span className="adp-run-stage" data-stage={run.stage}>
                           {opening && <Loader2 size={10} className="adp-spin" aria-hidden="true" />}
-                          {RUN_STAGE_LABEL[run.stage]}
+                          {run.stage === 'drafted' ? t.draft : t.ready}
                         </span>
                       </span>
                       <span className="adp-run-meta">
-                        {[run.genreTag, `${run.shotCount} 镜`, formatRelativeTime(run.updatedAt, locale)]
+                        {[run.genreTag, guide.shots(run.shotCount), formatRelativeTime(run.updatedAt, locale)]
                           .filter(Boolean)
                           .join(' · ')}
                       </span>
@@ -2264,8 +2239,8 @@ export function AdaptStudio() {
           <section className="adp-block">
             <div className="adp-block-head">
               <div className="adp-heading">
-                <h2 className="adp-section-title">选择改编方向</h2>
-                <span className="adp-note">挑一个灵感，或者完全按自己的想法写</span>
+                <h2 className="adp-section-title">{guide.choose}</h2>
+                <span className="adp-note">{guide.chooseHint}</span>
               </div>
               <div className="adp-refresh">
                 <input
@@ -2276,8 +2251,8 @@ export function AdaptStudio() {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleRegenerateSuggestions();
                   }}
-                  placeholder="偏好题材（可选）"
-                  aria-label="偏好题材"
+                  placeholder={guide.optionalGenre}
+                  aria-label={guide.genre}
                 />
                 <Button
                   type="button"
@@ -2289,7 +2264,7 @@ export function AdaptStudio() {
                   onClick={() => void handleRegenerateSuggestions()}
                   data-testid="adapt-regenerate-btn"
                 >
-                  {regeneratingSuggestions ? '换批中…' : '换一批建议'}
+                  {regeneratingSuggestions ? guide.loading : guide.refresh}
                 </Button>
               </div>
             </div>
@@ -2322,7 +2297,7 @@ export function AdaptStudio() {
                         ))}
                       </ul>
                     )}
-                    <span className="adp-sug-style">画风 · {liveAction ? '真人实拍' : sug.visualStyle}</span>
+                    <span className="adp-sug-style">{guide.style} · {liveAction ? guide.live : sug.visualStyle}</span>
                     {isSelected && (
                       <span className="adp-check adp-sug-check">
                         <Check size={12} aria-hidden="true" />
@@ -2346,11 +2321,11 @@ export function AdaptStudio() {
                   <Check size={12} aria-hidden="true" />
                 </span>
                 <span className="adp-own-text">
-                  <span className="adp-own-title">自己写改编方向</span>
+                  <span className="adp-own-title">{guide.own}</span>
                   <span className="adp-note">
                     {useCustomOnly
-                      ? '不采用上面的建议，只保留原片节奏骨架，完全按你写的方向生成'
-                      : '不想用上面的建议？切换到完全自定义；也可以直接在下方为已选建议补充要求'}
+                      ? guide.customHint
+                      : guide.suggestionHint}
                   </span>
                 </span>
               </Button>
@@ -2358,17 +2333,17 @@ export function AdaptStudio() {
                 <textarea
                   value={customDirection}
                   onChange={(e) => setCustomDirection(e.target.value)}
-                  aria-label={useCustomOnly ? '你的改编方向' : '补充要求'}
+                  aria-label={useCustomOnly ? guide.brief : guide.extra}
                   placeholder={
                     useCustomOnly
-                      ? '写下新故事、新身份、人物关系反转和画风要求…'
-                      : '补充要求（可选）：例如把反派改成前男友、结局留第 2 集悬念…'
+                      ? guide.briefPlaceholder
+                      : guide.notesPlaceholder
                   }
                   data-testid="adapt-direction-input"
                 />
                 {useCustomOnly && (
                   <div className="adp-chip-row">
-                    {DIRECTION_TAGS.map((tag) => (
+                    {guide.tags.map((tag) => (
                       <Button
                         key={tag}
                         type="button"
@@ -2377,8 +2352,8 @@ export function AdaptStudio() {
                         onClick={() =>
                           setCustomDirection((prev) =>
                             prev.trim()
-                              ? `${prev.trim()}，融入「${tag}」元素`
-                              : `改编成「${tag}」题材，按新故事安排节奏。`,
+                              ? guide.include(prev.trim(), tag)
+                              : guide.prompt(tag),
                           )
                         }
                       >
@@ -2390,14 +2365,14 @@ export function AdaptStudio() {
               </div>
             </div>
             <div className="adp-row adp-script-model">
-              <span className="adp-option-label">视频模型</span>
+              <span className="adp-option-label">{guide.video}</span>
               <ScriptVideoModel models={catalog.videoModel} value={scriptModelId}
                 defaultId={defaultId} busy={drafting} onChange={setScriptModelId} />
               <span className="adp-note">
-                {!scriptVideo ? (catalog.videoModel.length ? '所选模型不可用，请重新选择' : '请先登录或在设置中启用视频模型') :
+                {!scriptVideo ? (catalog.videoModel.length ? guide.chooseAgain : guide.enable) :
                   editedPortraitRisk(scriptVideo, liveAction, requiresDirect(scriptVideo)) ? t.editedPortraitFixed :
-                  scriptModelId ? '全剧使用所选模型，按其支持的时长分镜' :
-                    '推荐 ' + scriptVideo.displayName + '，全剧使用同一视频模型'}
+                  scriptModelId ? guide.fixed :
+                    guide.recommend(scriptVideo.displayName)}
               </span>
             </div>
           </section>
@@ -2411,18 +2386,18 @@ export function AdaptStudio() {
           <footer className="adp-dock">
             <div className="adp-dock-options">
               <div className="adp-option">
-                <span className="adp-option-label">画风</span>
+                <span className="adp-option-label">{guide.style}</span>
                 <Tabs variant="pill" size="sm" className="adp-tabs"
                   value={liveAction ? 'live' : 'suggested'} onValueChange={v => setLiveAction(v === 'live')}>
-                  <TabsList aria-label="改编画风">
+                  <TabsList aria-label={guide.visual}>
                     <TabsIndicator />
-                    <TabsTrigger value="live">真人实拍</TabsTrigger>
-                    <TabsTrigger value="suggested">{useCustomOnly ? '按描述' : '按方案'}</TabsTrigger>
+                    <TabsTrigger value="live">{guide.live}</TabsTrigger>
+                    <TabsTrigger value="suggested">{useCustomOnly ? guide.description : guide.suggestion}</TabsTrigger>
                   </TabsList>
                 </Tabs>
               </div>
               <div className="adp-option">
-                <span className="adp-option-label" title="自动按剧情、对白和视频模型分配每镜时长">分镜 · 最多 {MAX_EPISODE_SEC} 秒</span>
+                <span className="adp-option-label" title={guide.timing}>{guide.limit(MAX_EPISODE_SEC)}</span>
                 <Tabs
                   variant="pill"
                   size="sm"
@@ -2430,19 +2405,19 @@ export function AdaptStudio() {
                   value={String(shotCount)}
                   onValueChange={(v) => setShotCount(v === 'auto' ? v : Number(v))}
                 >
-                  <TabsList aria-label="改编分镜数">
+                  <TabsList aria-label={guide.count}>
                     <TabsIndicator />
-                    <TabsTrigger value="auto">自动</TabsTrigger>
+                    <TabsTrigger value="auto">{guide.auto}</TabsTrigger>
                     {[6, 8, 10].map((n) => (
                       <TabsTrigger key={n} value={String(n)}>
-                        {n} 镜
+                        {guide.shots(n)}
                       </TabsTrigger>
                     ))}
                   </TabsList>
                 </Tabs>
               </div>
               <div className="adp-option">
-                <span className="adp-option-label">画幅</span>
+                <span className="adp-option-label">{guide.ratio}</span>
                 <Tabs
                   variant="pill"
                   size="sm"
@@ -2450,10 +2425,10 @@ export function AdaptStudio() {
                   value={aspectRatio}
                   onValueChange={(v) => setAspectRatio(v as '9:16' | '16:9')}
                 >
-                  <TabsList aria-label="画幅">
+                  <TabsList aria-label={guide.ratio}>
                     <TabsIndicator />
-                    <TabsTrigger value="9:16">9:16 竖屏</TabsTrigger>
-                    <TabsTrigger value="16:9">16:9 横屏</TabsTrigger>
+                    <TabsTrigger value="9:16">{guide.portrait}</TabsTrigger>
+                    <TabsTrigger value="16:9">{guide.landscape}</TabsTrigger>
                   </TabsList>
                 </Tabs>
               </div>
@@ -2461,7 +2436,7 @@ export function AdaptStudio() {
             <div className="adp-dock-actions">
               {draft && (
                 <Button type="button" variant="ghost" size="lg" onClick={() => setActiveStep(workflow ? 3 : 2)}>
-                  {workflow ? '回到当前改编版' : '继续选角'}
+                  {workflow ? guide.back : guide.continue}
                   <ArrowRight size={14} aria-hidden="true" />
                 </Button>
               )}
@@ -2475,12 +2450,12 @@ export function AdaptStudio() {
                 data-testid="adapt-draft-btn"
               >
                 {drafting
-                  ? <>编剧与导演正在处理分镜<ElapsedTime /></>
+                  ? <>{guide.drafting}<ElapsedTime /></>
                   : runs.length > 0
-                    ? '基于此原片再改一版'
+                    ? guide.another
                     : useCustomOnly
-                      ? '按我的方向生成剧本与角色'
-                      : '生成剧本与角色'}
+                      ? guide.createOwn
+                      : guide.create}
               </Button>
             </div>
           </footer>
@@ -2778,7 +2753,7 @@ export function AdaptStudio() {
                       <span>
                         {sceneName} · {timing.durationSec}s
                       </span>
-                      {shot.stage && <span className="adp-shot-stage">{STAGE_LABEL[shot.stage]}</span>}
+                      {shot.stage && <span className="adp-shot-stage">{guide.stage[shot.stage]}</span>}
                       {draft.shots.length > 2 && (
                         <IconButton
                           type="button"

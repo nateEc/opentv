@@ -115,5 +115,12 @@ test('Spanish Studio includes navigation, shots, staging, adaptation and pricing
   assert.equal(es.director3d.camNumber(7), 'Cám. 7');
   assert.match(es.director3d.framePrompt('El andén', 'Luz, Inés'), /«El andén».*Luz, Inés/);
   assert.equal(es.remake.studio.title, 'Adaptación de series');
+  const guide = es.remake.studio.guide;
+  assert.equal(guide.links(2, 1), '2 personajes · 1 relación');
+  assert.equal(guide.shots(1), '1 plano');
+  assert.equal(guide.fallback['no-track'], 'El original no tiene pista de audio');
+  assert.equal(guide.stage.twist, 'Giro');
+  assert.equal(guide.prompt(guide.tags[0]), 'Adapta la trama con el tema «Herederas intercambiadas». Ajusta el ritmo a la nueva historia.');
+  assert.equal(guide.include('No cambies el final', 'Misterio'), 'No cambies el final — incluye «Misterio».');
   assert.equal(localizedSpec('native audio · 10s', 'es-ES'), 'audio nativo · 10 s');
 });

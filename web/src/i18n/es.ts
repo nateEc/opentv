@@ -3,6 +3,7 @@ import { scultaSetup } from './sculta-setup.ts';
 import referenceLinkCopy from '../../../shared/reference-link-copy.json' with { type: 'json' };
 import { compatibleFailureCopy } from '../../../shared/compatible-failure.ts';
 import { modelAdviceCopy } from '../../../shared/model-advice-copy.ts';
+import { esBreakdown } from './remake-breakdown.ts';
 import { esRemakeInput } from './remake-input.ts';
 import { mcpEs } from './mcp-session.ts';
 import { esTelemetry } from './telemetry.ts';
@@ -652,6 +653,7 @@ export const es = {
   },
   remake: {
     studio: {
+      guide: esBreakdown,
       editedPortraitAuto: 'El rodaje automático se ha pausado porque el modelo actual podría rechazar retratos editados. En los ajustes del modelo, elige otro modelo de video o selecciona explícitamente el actual.',
       editedPortraitFixed: 'Este modelo podría rechazar un fotograma inicial editado con rostros realistas. Prueba primero con una vista previa o cambia de modelo de video.',
       title: 'Adaptación de series',

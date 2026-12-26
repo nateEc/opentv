@@ -3,6 +3,7 @@ import { scultaSetup } from './sculta-setup.ts';
 import referenceLinkCopy from '../../../shared/reference-link-copy.json' with { type: 'json' };
 import { compatibleFailureCopy } from '../../../shared/compatible-failure.ts';
 import { modelAdviceCopy } from '../../../shared/model-advice-copy.ts';
+import { enBreakdown } from './remake-breakdown.ts';
 import { enRemakeInput } from './remake-input.ts';
 import { mcpEn } from './mcp-session.ts';
 import { enTelemetry } from './telemetry.ts';
@@ -652,6 +653,7 @@ export const en = {
   },
   remake: {
     studio: {
+      guide: enBreakdown,
       editedPortraitAuto: 'Automatic filming paused because the current model may reject edited portraits. In model settings, choose a different video model or explicitly select the current one.',
       editedPortraitFixed: 'This model may reject an edited first frame with realistic faces. Try a preview first or switch video models.',
       title: 'Drama adaptation',

@@ -7,6 +7,8 @@ import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs'
 import type { AdaptProductionSettings, ModelDescriptor } from '@shared/types';
 import { adaptationModels, preferredAdaptImageModel, recommendProductionVideo, supportsDirectVideo } from '@shared/adapt-production';
 import { durationLabel, shootingDurations, supportsTimedTakes } from '@shared/adapt-timing';
+import type { TranslationDict } from '../../i18n';
+import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { reviewNotice, reviewOptions } from './film-review';
@@ -47,18 +49,20 @@ export function productionDefaults(list: Catalog, recommendation?: string): Adap
   };
 }
 
-export function modelOption(m: ModelDescriptor) {
-  const price = m.priceLabel && !['OpenDesign Cloud', 'TBD'].includes(m.priceLabel) ? m.priceLabel : '价格未知';
-  const duration = m.modality === 'video' && durationLabel(shootingDurations(m));
-  const label = [m.displayName, requiresDirect(m) && '仅文生视频', duration, m.modality === 'video' && m.supportsAudioOutput && '支持原声', price]
+type Guide = TranslationDict['remake']['studio']['guide'];
+
+export function modelOption(m: ModelDescriptor, guide: Guide) {
+  const price = m.priceLabel && !['OpenDesign Cloud', 'TBD'].includes(m.priceLabel) ? m.priceLabel : guide.unknown;
+  const duration = m.modality === 'video' && durationLabel(shootingDurations(m), guide.unit);
+  const label = [m.displayName, requiresDirect(m) && guide.direct, duration, m.modality === 'video' && m.supportsAudioOutput && guide.audio, price]
     .filter(Boolean).join(' · ');
   return { value: m.id, shortLabel: m.displayName, label };
 }
 
 const AUTO = '__adapt_auto__';
-function autoOption(model?: ModelDescriptor) {
-  return { value: AUTO, label: model ? '智能推荐 · ' + model.displayName : '暂无匹配的推荐模型',
-    shortLabel: '智能推荐', disabled: !model };
+function autoOption(guide: Guide, model?: ModelDescriptor) {
+  return { value: AUTO, label: model ? guide.recommended + ' · ' + model.displayName : guide.noMatch,
+    shortLabel: guide.recommended, disabled: !model };
 }
 
 export function ScriptVideoModel({ models, defaultId, value, busy, onChange }: {
@@ -68,11 +72,12 @@ export function ScriptVideoModel({ models, defaultId, value, busy, onChange }: {
   busy: boolean;
   onChange: (id?: string) => void;
 }) {
+  const guide = useI18n().remake.studio.guide;
   return (
     <SelectDropdown size="sm" placement="top-start" searchableModel={{ defaultId: AUTO, historyKey: 'adapt-videoModel' }}
-      ariaLabel="视频模型" testId="adapt-source-video-model" value={value ?? AUTO}
-      disabled={busy || !models.length} placeholder={models.length ? '请重新选择模型' : '暂无可用模型'}
-      options={[autoOption(models.find(m => m.id === defaultId)), ...models.map(modelOption)]}
+      ariaLabel={guide.video} testId="adapt-source-video-model" value={value ?? AUTO}
+      disabled={busy || !models.length} placeholder={models.length ? guide.pick : guide.none}
+      options={[autoOption(guide, models.find(m => m.id === defaultId)), ...models.map(m => modelOption(m, guide))]}
       onValueChange={id => onChange(id === AUTO ? undefined : id)} />
   );
 }
@@ -95,6 +100,7 @@ export function ProductionSettings({ list, value, onChange, locked, sourceLocked
   excluded?: string[];
   liveCast?: boolean;
 }) {
+  const guide = useI18n().remake.studio.guide;
   const portal = use(PortalContainer);
   const direct = Boolean(value.directVideo);
   const native = value.audioSyncMode === 'native';
@@ -122,9 +128,9 @@ export function ProductionSettings({ list, value, onChange, locked, sourceLocked
       <SelectDropdown size="sm" searchableModel={{ defaultId: key === 'videoModel' ? AUTO : defaults[key], historyKey: 'adapt-' + key }} ariaLabel={title}
         testId={`adapt-${stage}-${key.replace('Model', '')}-model`}
         value={key === 'videoModel' && showAuto ? autoValue : value[key]} disabled={busy || !list[key].length}
-        placeholder={key === 'videoModel' && showAuto ? video.displayName : '暂无可用模型'}
-        options={[...(key === 'videoModel' ? [autoOption(recommended)] : []), ...list[key].map(m => {
-          const option = modelOption(m);
+        placeholder={key === 'videoModel' && showAuto ? video.displayName : guide.none}
+        options={[...(key === 'videoModel' ? [autoOption(guide, recommended)] : []), ...list[key].map(m => {
+          const option = modelOption(m, guide);
           if (key !== 'videoModel') return option;
           const replan = needsReplan(m);
           const excludedModel = isExcluded(m.id);
