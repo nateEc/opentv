@@ -366,6 +366,10 @@ export const zh = {
     video: '视频',
     linkFolder: '连接本地文件夹',
     projectActions: {
+      dropBundle: '松开以导入 .opendesign-tv.zip 项目包',
+      updated: '更新于',
+      canvases: '个画布',
+      adaptedFrom: '改编自',
       linkFolder: '连接文件夹',
       importBundle: '导入',
       newProject: '新建',

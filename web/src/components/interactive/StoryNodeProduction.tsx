@@ -380,7 +380,7 @@ export function Media({ editor, props }: { editor: Editor; props: StoryNodeInspe
     </label>}
     {(bounds.length > 0 || issues.length > 0) && <div className="otv-ig-block" role="alert" data-severity="error">
       <strong>{copy.timingOutOfBounds}</strong>
-      {(bounds.length ? bounds : issues.map(issue => issue.message)).map((text, index) => <div key={index}>{text}</div>)}
+      {(bounds.length ? bounds : issues.map(copy.issue)).map((text, index) => <div key={index}>{text}</div>)}
       <Button size="xs" variant="secondary" disabled={pending} onClick={() => run(() => props.onFixTiming(node.id))}>
         {copy.fixTiming}
       </Button>

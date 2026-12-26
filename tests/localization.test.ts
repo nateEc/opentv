@@ -86,6 +86,25 @@ test('Spanish Studio includes navigation, shots, staging, adaptation and pricing
   const { getTranslations } = await server.ssrLoadModule('/src/i18n/index.ts');
   const { localizedSpec } = await server.ssrLoadModule('/src/i18n/pricing.ts');
   const es = getTranslations('es-ES');
+  const { getInteractiveStudioCopy } = await server.ssrLoadModule('/src/i18n/interactive-studio.ts');
+  const interactive = getInteractiveStudioCopy('es-ES');
+  for (const section of ['toolbar', 'chrome', 'storyboard', 'hub', 'studio', 'graph', 'topology']) {
+    assert.deepEqual(messageKeys(interactive[section]), messageKeys(getInteractiveStudioCopy('en-US')[section]));
+  }
+  assert.equal(interactive.toolbar.labels.canvas, 'Lienzo de nodos');
+  assert.equal(interactive.storyboard.media, 'Archivos del proyecto');
+  assert.equal(interactive.hub.buildTree, 'Crear árbol de la historia');
+  assert.equal(interactive.graph.newEnding, 'Nuevo final');
+  const { getInteractiveShareCopy } = await server.ssrLoadModule('/src/i18n/interactive-share.ts');
+  const { getInteractivePlayerCopy } = await server.ssrLoadModule('/src/i18n/interactive-player.ts');
+  assert.equal(getInteractiveShareCopy('es-ES').button, 'Compartir');
+  const player = getInteractivePlayerCopy('es-ES');
+  assert.deepEqual(messageKeys(player), messageKeys(getInteractivePlayerCopy('en-US')));
+  assert.equal(player.storyTree, 'Árbol de la historia');
+  assert.equal(player.issue({ code: 'missing_entry' }), 'Elige una escena inicial.');
+  assert.equal(interactive.studio.issues(1), '1 problema');
+  assert.equal(interactive.studio.issues(2), '2 problemas');
+  assert.equal(es.home.projectActions.canvases, 'lienzos');
   assert.equal(es.app.newProject, 'Nuevo proyecto');
   assert.equal(es.dockAudio.musicDuration, 'Duración de la música');
   assert.equal(es.scriptShots.append, 'Añadir plano');

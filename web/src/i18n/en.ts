@@ -367,6 +367,10 @@ export const en = {
     video: 'Video',
     linkFolder: 'Link Local Folder',
     projectActions: {
+      dropBundle: 'Drop .opendesign-tv.zip bundle to import',
+      updated: 'Updated',
+      canvases: 'canvases',
+      adaptedFrom: 'Adapted from ',
       linkFolder: 'Link Folder',
       importBundle: 'Import',
       newProject: 'New',
