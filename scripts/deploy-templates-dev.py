@@ -28,10 +28,12 @@ DISPLAY_NAME = json.loads((Path(__file__).resolve().parents[1] / "shared/brand.j
 PAGE_ID = "templates.opentv"
 
 
-def template_locales(content: dict[str, Any]) -> tuple[str, str]:
-    # Reuse the actual English page key. Adding a second page can lose editorial overrides.
-    english = "en" if "en" in content and "en-US" not in content else "en-US"
-    return "zh-CN", english
+def template_locales(content: dict[str, Any]) -> tuple[str, ...]:
+    # Only update delivered pages with a matching translation. Some previews are zh-CN only.
+    locales = tuple(key for key in content if key in {"zh-CN", "en", "en-US"})
+    if not locales:
+        raise PrismWarpError("No supported template page on the preview channel")
+    return locales
 
 
 def _extract_localized(card: dict[str, Any], locale: str) -> dict[str, Any]:
@@ -65,7 +67,9 @@ def _build_git_card_for_locale(
     is_new = existing is None
     merged["id"] = entry["id"]
     merged["source"] = "git"
-    merged["isVisible"] = bool(existing.get("isVisible", False)) if not is_new else False
+    # An omitted flag on an existing card means visible to the Studio catalog.
+    if is_new:
+        merged["isVisible"] = False
 
     def set_if_missing_or_empty(key: str, value: Any) -> None:
         if value is None or value == "":
@@ -340,6 +344,12 @@ def publish_preview(
               and prior[0].get("version_revision") == 2
               and prior[0].get("delivery_status") in {"preparing", "pending", "delivering", "failed"},
               "Inspect the existing publication before retrying")
+    # A different draft can be in flight while the previous head is still current.
+    channel = client.query_editorial("publications", environment="dev", channel="default")["items"]
+    for publication in channel:
+        if publication.get("delivery_status") in {"preparing", "pending", "delivering"}:
+            check(prior and prior[0].get("id") and publication.get("id") == prior[0]["id"],
+                  "Another publication is in flight on dev/default")
     preview_heads(client, base)
     result = client.command(
         "publish-dev", version_id, channel="default", expectedRevision=2,

@@ -103,8 +103,10 @@ class PreviewTest(unittest.TestCase):
                 self.assertEqual(query["id"], self.draft["id"])
             return {"items": [self.draft] if self.draft else []}
         if kind == "publications":
-            self.assertEqual((query["versionId"], query["environment"], query["channel"]),
-                             (self.draft["id"], "dev", "default"))
+            self.assertEqual((query["environment"], query["channel"]), ("dev", "default"))
+            if "versionId" in query:
+                self.assertEqual(query["versionId"], self.draft["id"])
+                return {"items": [row for row in self.prior if row["version_id"] == query["versionId"]]}
             return {"items": self.prior}
         self.assertEqual((kind, query["type"], query["id"]), ("content", "version", self.draft["id"]))
         return {"content": {"content": self.contents[query["locale"]]}}
@@ -149,6 +151,43 @@ class PreviewTest(unittest.TestCase):
             self.assertFalse(new["isVisible"])
         self.assertEqual(self.live["content"]["fr"]["templates"], [{"id": "custom", "name": "fr"}])
 
+    def test_use_only_delivered_locales_on_a_single_language_channel(self):
+        self.live["content"] = {"zh-CN": self.live["content"]["zh-CN"]}
+        self.assertEqual(self.run_sync(), 0)
+        self.assertEqual(set(self.contents), {"zh-CN"})
+        self.assertEqual(self.live["content"]["zh-CN"]["templates"][-1]["id"], "night")
+        self.assertEqual(self.run_sync(), 0)
+        self.assertEqual(self.commands.count("publish-dev"), 1)
+
+    def test_do_not_silently_plan_without_a_supported_page(self):
+        self.live["content"] = {"fr": self.live["content"]["fr"]}
+        with self.assertRaises(prism.PrismWarpError):
+            self.run_sync("plan")
+        self.assertEqual(self.commands, [])
+
+    def test_preserve_visibility_on_existing_cards(self):
+        for locale in ("en", "zh-CN"):
+            cards = self.live["content"][locale]["templates"]
+            cards.append({"id": "night", "name": "Editorial title"})
+        self.live["content"]["zh-CN"]["templates"][-1]["isVisible"] = False
+        self.assertEqual(self.run_sync(), 0)
+        self.assertNotIn("isVisible", self.live["content"]["en"]["templates"][-1])
+        self.assertIs(self.live["content"]["zh-CN"]["templates"][-1]["isVisible"], False)
+        self.assertEqual(self.run_sync(), 0)
+        self.assertEqual(self.commands.count("publish-dev"), 1)
+
+    def test_do_not_overtake_another_version_on_the_same_channel(self):
+        other = {"id": "theirs", "version_id": "other", "created_by": "actor", "version_revision": 2}
+        self.prior = [{"id": "before", "version_id": "current", "delivery_status": "succeeded"}, other]
+        for status in ("preparing", "pending", "delivering"):
+            other["delivery_status"] = status
+            with self.subTest(status=status), self.assertRaises(prism.PrismWarpError):
+                self.run_sync()
+        self.assertNotIn("publish-dev", self.commands)
+        other["delivery_status"] = "failed"
+        self.assertEqual(self.run_sync(), 0)
+        self.assertEqual(self.commands.count("publish-dev"), 1)
+
     def test_lost_responses_resume_without_repeating_writes(self):
         for op in ("create-version", "replace-contents", "publish-dev"):
             self.lose_reply = op
@@ -182,7 +221,8 @@ class PreviewTest(unittest.TestCase):
         self.lose_reply = "publish-dev"
         with self.assertRaisesRegex(prism.PrismWarpError, "lost reply"):
             self.run_sync()
-        self.prior = [{"created_by": "someone-else", "version_revision": 2, "delivery_status": "pending"}]
+        self.prior = [{"id": "ours", "version_id": self.draft["id"], "created_by": "someone-else",
+                       "version_revision": 2, "delivery_status": "pending"}]
         with self.assertRaises(prism.PrismWarpError):
             self.run_sync()
         self.assertEqual(len(self.request_ids), 1)
