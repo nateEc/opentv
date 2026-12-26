@@ -61,11 +61,13 @@ nateEc created these three sets with Sculta 0.4.7. The sources, models and previ
 nateEc 用 Sculta 0.4.7 制作了这三处布景。源码、模型与预览图均采用 [Apache 2.0 许可](../../LICENSE)。在仓库根目录运行以下命令即可重新生成。
 
 ```sh
-for name in skyline-penthouse sun-gate-hall storm-deck-helipad; do
-  base="examples/sets/$name"
-  npx -y -p sculta-3d@0.4.7 sculta eval --scene --strict --unit m --view iso --size 768 \
-    --out "$base.glb" --render "$base.png" "$base.sculta" || break
-done
+(
+  for name in skyline-penthouse sun-gate-hall storm-deck-helipad; do
+    base="examples/sets/$name"
+    npx -y -p sculta-3d@0.4.7 sculta eval --scene --strict --unit m --view iso --size 768 \
+      --out "$base.glb" --render "$base.png" "$base.sculta" || exit 1
+  done
+)
 ```
 
 ### Last train · 末班车
