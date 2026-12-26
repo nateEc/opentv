@@ -109,6 +109,11 @@ test('Spanish Studio includes navigation, shots, staging, adaptation and pricing
   assert.equal(es.dockAudio.musicDuration, 'Duración de la música');
   assert.equal(es.scriptShots.append, 'Añadir plano');
   assert.equal(es.stageActors.limit(4), 'Máximo de 4 actores en escena');
+  assert.equal(es.director3d.openDesk, 'Abrir mesa de dirección 3D');
+  assert.equal(es.director3d.rail.lighting, 'Luz');
+  assert.equal(es.director3d.poses.run, 'Correr');
+  assert.equal(es.director3d.camNumber(7), 'Cám. 7');
+  assert.match(es.director3d.framePrompt('El andén', 'Luz, Inés'), /«El andén».*Luz, Inés/);
   assert.equal(es.remake.studio.title, 'Adaptación de series');
   assert.equal(localizedSpec('native audio · 10s', 'es-ES'), 'audio nativo · 10 s');
 });

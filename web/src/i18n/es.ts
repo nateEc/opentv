@@ -13,7 +13,9 @@ import { esExportTask } from './export-task.ts';
 import { esStageActors, esStageRecording } from './stage3d.ts';
 import { openskydiveEs, voiceCompanionEs, voiceLauncherEs } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
+import { esDirector3D } from './director3d.ts';
 export const es = {
+  director3d: esDirector3D,
   videoUpscale: {
     checkOutput: 'Se guardó el video ampliado. Revisa el resultado, ya que las dimensiones o la duración difieren de lo previsto.',
     url: 'URL HTTPS del video original', source: '1 video con su audio original',
