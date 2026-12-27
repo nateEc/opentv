@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { remapClonedShotBindings } from '../../shared/canvas-graph.ts';
 import { isWorkflowSource } from '../../shared/media-refs.ts';
-import type { CanvasDocument } from '../../shared/types.ts';
+import type { CanvasGraph } from '../../shared/canvas-groups.ts';
+import { cloneConnections } from './clone-connections.ts';
 
 // Both inline templates and individual canvas imports allocate new node IDs.
 // Whole-project imports retain their graph IDs and do not use this path.
-export function cloneCanvasGraph(source: Pick<CanvasDocument, 'nodes' | 'edges'>) {
+export function cloneCanvasGraph(source: CanvasGraph) {
   const idMap = new Map<string, string>();
   const nodes = source.nodes.map(node => {
     const clone = structuredClone(node);
@@ -17,14 +18,5 @@ export function cloneCanvasGraph(source: Pick<CanvasDocument, 'nodes' | 'edges'>
   });
 
   remapClonedShotBindings(nodes, idMap);
-  const edges = source.edges
-    .filter(edge => idMap.has(edge.source) && idMap.has(edge.target))
-    .map(edge => ({
-      ...structuredClone(edge),
-      id: `edge-${randomUUID().slice(0, 8)}`,
-      source: idMap.get(edge.source)!,
-      target: idMap.get(edge.target)!,
-      animated: false,
-    }));
-  return { nodes, edges };
+  return { nodes, ...cloneConnections(source, idMap) };
 }
