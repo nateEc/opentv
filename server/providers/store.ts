@@ -120,6 +120,7 @@ import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../s
 import type { VideoOrderUpdate } from './media-recovery.ts';
 import { preflightSyncVideo, confirmedSyncRequest, assertLipsyncAudioSupport, canResolveCompatibleVideo, checkCompatibleLimits, checkProviderSupport, endpointChanged, isConfigured, localFallback, pinnedCompatibleVideo, sanitizeProviderForClient, withDefaultKey } from './provider-support.ts';
 import { localH3Model, routedH3Model } from './local-video-models.ts';
+import { saveLocalVideo } from './local-video-save.ts';
 import { unavailableLocalImage } from './local-image.ts';
 import { localFailure } from './local-diagnostics.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
@@ -3067,7 +3068,9 @@ export class ProviderService {
     if (provider.kind === 'imagineart') return generateImagineArtVideo(provider, model, req, image, saveOutputIfRequested, this.compatibleVideoTasks);
 
     if (provider.kind === 'local-video') {
+      let cleanup: (() => Promise<void>) | undefined;
       const res = await generateLocalVideo({
+        deferCleanup: req.saveToPath ? release => { cleanup = release; } : undefined,
         beforeDispatch: req.beforeDispatch,
         baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL,
         apiKey: provider.apiKey,
@@ -3083,14 +3086,9 @@ export class ProviderService {
         signal: req.signal,
         onProgress: req.onProgress,
       });
-      const outputs = await saveOutputIfRequested(res.outputs, req.saveToPath);
-      return {
-        modelId: model.id,
-        providerId: provider.id,
-        predictionId: res.predictionId,
-        estimatedCostUsd: 0,
-        outputs,
-      };
+      return saveLocalVideo({
+        ...res, modelId: model.id, providerId: provider.id, estimatedCostUsd: 0,
+      }, req.saveToPath, cleanup);
     }
 
     throw new Error(`Provider "${provider.id}" does not support video generation.`);
