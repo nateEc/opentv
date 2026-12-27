@@ -1,4 +1,6 @@
 export const enCanvasDraft = {
+  restoreGroupConflict: 'Restoring this draft can overwrite saved group changes or remove newly added members from a group. Restore anyway? Cancel keeps the saved canvas and the draft.',
+  groupConflict: 'Your group changes conflict with the saved canvas. Select OK to apply your edits or Cancel to keep the entire saved canvas. After Cancel, use Undo to recover your local version.',
   checking: 'Canvas is read-only while we check which account and workspace to save drafts to.',
   discardFailed: 'Could not discard the draft. Close other windows using it and try again.',
   ambiguous: 'The last save was not confirmed and the canvas on disk changed. Select OK to apply your edits, or Cancel to keep the disk version. After Cancel, Undo brings back your local version.',
@@ -17,6 +19,8 @@ export const enCanvasDraft = {
 };
 
 export const zhCanvasDraft = {
+  restoreGroupConflict: '恢复草稿可能覆盖已保存的分组修改，或将新加入的成员移出分组。仍要恢复吗？取消会保留已保存的画布和草稿。',
+  groupConflict: '你的分组编辑与已保存的画布有冲突。选择“确定”应用你的编辑，选择“取消”保留已保存的整张画布。取消后可以用撤销找回本地版本。',
   checking: '正在确认草稿所属的账号和工作区，画布暂时只读。',
   discardFailed: '未能丢弃草稿。请关闭正在使用这份草稿的其他窗口后重试。',
   ambiguous: '上次保存未收到确认，磁盘上的画布也有变动。选择“确定”应用你的编辑，选择“取消”保留磁盘版本。取消后可以用撤销找回本地版本。',
@@ -35,6 +39,8 @@ export const zhCanvasDraft = {
 };
 
 export const esCanvasDraft = {
+  restoreGroupConflict: 'Restaurar este borrador puede sobrescribir cambios guardados en los grupos o quitar miembros recién añadidos. ¿Quieres restaurarlo de todos modos? Si cancelas, se conservarán el lienzo guardado y el borrador.',
+  groupConflict: 'Tus cambios en los grupos entran en conflicto con el lienzo guardado. Elige Aceptar para aplicar tus cambios o Cancelar para conservar todo el lienzo guardado. Si cancelas, puedes usar Deshacer para recuperar tu versión local.',
   checking: 'El lienzo es de solo lectura mientras comprobamos en qué cuenta y espacio de trabajo se guardarán los borradores.',
   discardFailed: 'No se pudo descartar el borrador. Cierra las demás ventanas que lo estén usando e inténtalo de nuevo.',
   ambiguous: 'No se confirmó el último guardado y el lienzo del disco ha cambiado. Pulsa Aceptar para aplicar tus cambios o Cancelar para conservar la versión del disco. Si cancelas, puedes recuperar la versión local con Deshacer.',

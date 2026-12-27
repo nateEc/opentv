@@ -17,7 +17,6 @@ import { useI18n } from '@/store/useI18n';
 import { ScriptShotDialog } from './ScriptShotDialog';
 import { hasShotConflict, scriptShotPatch, shotDialogue, shotScene } from './scriptShotEdit';
 import { NodeFrame } from './NodeFrame';
-import './ScriptNode.css';
 
 export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
