@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { resolveMediaBinaries } from '../media/ffmpeg.ts';
 import { withMediaBuffer } from '../media/media-buffer.ts';
 import { validateMediaFile } from '../media/validate-media.ts';
@@ -34,20 +35,21 @@ export function isMediaContent(buffer: Buffer) {
     /[\x00-\x08\x0b\x0e-\x1f\x7f\ufffd]/.test(buffer.toString('utf8', 0, size * 4)));
 }
 
-export function hasSilentVideoHandler(buffer: Buffer) {
-  const handler = buffer.indexOf('hdlr');
-  return handler >= 0 && buffer.toString('latin1', handler + 12, handler + 16) === 'vide' && !buffer.includes('soun');
+interface OutputFile { filename: string; format?: unknown }
+
+// The same for frame_00001.png and frame_00002.gif.
+function frameSeries({ filename }: OutputFile) {
+  return path.parse(filename).name.replace(/\d+/g, '#').toLowerCase();
 }
 
-export async function isConfirmedMovie(buffer: Buffer, signal?: AbortSignal) {
-  if (!isMediaContent(buffer)) return false;
-  const { ffprobe } = await resolveMediaBinaries();
-  // Without FFprobe, require a video handler as well as a complete ISO container.
-  // A soundtrack may have cover art instead of a movie track.
-  if (!ffprobe && (buffer.toString('latin1', 4, 8) !== 'ftyp' || !hasSilentVideoHandler(buffer))) return false;
-  const check = await withMediaBuffer(buffer, 'video', file =>
-    validateMediaFile(file, 'video', { signal, binaries: { ffprobe }, selfContained: true }));
-  return check.ok;
+/** Image workflows can add a movie named .gif. It holds the place of a picture if a label or its number says so. */
+export async function isExtraMovie(item: OutputFile, batch: readonly OutputFile[], type: string, buffer: Buffer, signal?: AbortSignal) {
+  if (!/\.gif$/i.test(item.filename) || !isMediaContent(buffer) || [type, item.format].some(label => /^\s*image\//i.test(String(label))) ||
+      batch.some(other => other !== item && frameSeries(other) === frameSeries(item))) return false;
+  const binaries = await resolveMediaBinaries();
+  // Only a movie that FFmpeg can decode to its end is sure not to be a failed picture.
+  return !!binaries.ffmpeg && (await withMediaBuffer(buffer, 'video', file =>
+    validateMediaFile(file, 'video', { signal, binaries, selfContained: true }))).ok;
 }
 
 const tensorSidecars = new Set(['.pt', '.pth', '.ckpt', '.pkl']);

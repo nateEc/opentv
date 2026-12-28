@@ -401,8 +401,9 @@ async function mixedImageBatch(t: TestContext, engine: string, type: string, mid
   const dir = await mkdtemp(join(tmpdir(), 'mixed-output-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const paths = ['frame.png', 'frame-2.png', 'frame-3.png'].slice(0, count).map(name => join(dir, name));
-  const first: Candidate = ['first.png', makeValidPng(21), 'image/png', 200, type];
-  const last: Candidate = ['last.png', makeValidPng(42), 'image/png', 200, type];
+  const numbered = middle[0].startsWith('frame_');
+  const first: Candidate = [numbered ? 'frame_00001.png' : 'first.png', makeValidPng(21), 'image/png', 200, type];
+  const last: Candidate = [numbered ? 'frame_00003.png' : 'last.png', makeValidPng(42), 'image/png', 200, type];
   const other: Candidate = type === 'output'
     ? ['preview.png', makeValidPng(99), 'image/png', 200, 'temp']
     : ['expired.png', Buffer.alloc(0), undefined, 404, 'output'];
@@ -479,6 +480,32 @@ for (const engine of ['comfyui', 'freevideo']) {
     }
   }
 }
+// The box structure is whole, but the picture data is not there.
+const zeroedMovie = Buffer.from(VALID_MP4_BUFFER);
+zeroedMovie.fill(0, zeroedMovie.indexOf('mdat') + 4);
+for (const engine of ['comfyui', 'freevideo']) {
+  for (const [name, [filename, body, mime, format]] of Object.entries({
+    'a movie in a numbered series': ['frame_00002.gif', VALID_MP4_BUFFER, 'video/mp4', 'video/h264-mp4'],
+    'a movie labelled as a GIF in the history': ['middle.gif', VALID_MP4_BUFFER, 'video/mp4', 'image/gif'],
+    'a movie labelled as a GIF by the server': ['middle.gif', VALID_MP4_BUFFER, 'image/gif', undefined],
+    'a movie without pictures': ['middle.gif', zeroedMovie, 'video/mp4', 'video/h264-mp4'],
+  } satisfies Record<string, [string, Buffer, string, string | undefined]>)) {
+    it(`${engine} keeps all saved files when ${name} replaces the middle one`, async t => {
+      const middle: Candidate = [filename, gif, 'image/gif', 200, 'output', format];
+      const { first, last, run, saved } = await mixedImageBatch(t, engine, 'output', middle, 3);
+      const previous = [first[1], gif, last[1]];
+      await run();
+      assert.deepEqual(await saved(), previous);
+      first[1] = makeValidPng(3);
+      last[1] = makeValidPng(4);
+      middle[1] = body;
+      middle[2] = mime;
+      await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+      assert.deepEqual(await saved(), previous);
+    });
+  }
+}
+
 it('uses a complete preview batch when all saved images fail and previews include sidecars', async t => {
   const frames = [makeValidPng(1), makeValidPng(2)];
   const result = await generateLocalImage(await workflow(t, [

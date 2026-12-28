@@ -2,7 +2,7 @@ import { isMap, isSeq, parseDocument } from 'yaml';
 import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { hasMediaExtension, hasSilentVideoHandler, isConfirmedMovie, isMediaContent, isTensorSidecar } from './local-media-format.ts';
+import { hasMediaExtension, isExtraMovie, isMediaContent, isTensorSidecar } from './local-media-format.ts';
 import { isJsonStreamNumber, isStreamCount, isStreamField, isStreamNumber } from './comfy-stream-fields.ts';
 import { isHttpErrorDetail, isSerializedTransferFailure, isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
@@ -183,17 +183,19 @@ function matchingComfyMime(buffer: Buffer, header: string | null, filename: stri
 const extraSidecars = new Set(['.jsonl', '.xml', '.yaml', '.yml', '.log',
   '.latent', '.safetensors', '.npy', '.npz', '.pt', '.pth', '.ckpt', '.pkl', '.zip']);
 
+// ComfyUI can list different media under the same key. Use the history metadata even when /view fails.
 function mediaKind({ filename, format }: ComfyHistoryOutputItem) {
   return classifyDroppedFile(filename, typeof format === 'string' ? format : undefined)?.assetKind;
 }
 
 function couldBeImage(item: ComfyHistoryOutputItem) {
-  const { filename } = item;
-  const ext = path.extname(filename).toLowerCase();
   const kind = mediaKind(item);
-  return kind ? kind === 'image' : !extraSidecars.has(ext) && !hasMediaExtension(filename);
+  if (kind) return kind === 'image';
+  // Keep unlabelled candidates in the batch so a failed download cannot shift later frames.
+  return !extraSidecars.has(path.extname(item.filename).toLowerCase()) && !hasMediaExtension(item.filename);
 }
 
+// Video workflows can contain auxiliary files with different extensions.
 const videoSidecars = new Set(['.jsonl', '.xml', '.yaml', '.yml', '.log', '.ass', '.ssa', '.npz', '.npy', '.safetensors', '.latent']);
 
 // A video can start with an audio stream. Only skip an Ogg as a sidecar when
@@ -244,7 +246,9 @@ async function probeOutputKind(buffer: Buffer, signal?: AbortSignal) {
   // sound track still needs FFprobe to distinguish video from cover art.
   if (buffer.toString('latin1', 4, 8) === 'ftyp') {
     if (buffer.readUInt32BE(0) === buffer.length) return; // File type box alone has no tracks.
-    if (hasSilentVideoHandler(buffer)) return;
+    const handler = buffer.indexOf('hdlr');
+    if (handler >= 0 && buffer.toString('latin1', handler + 12, handler + 16) === 'vide' &&
+        !buffer.includes('soun')) return;
   }
   const { ffprobe } = await resolveMediaBinaries();
   if (!ffprobe) return;
@@ -761,8 +765,7 @@ export async function collectComfyOutputs(
         outputs.push({ buffer, mimeType, sourceUrl });
         continue;
       }
-      // Even video/h264-mp4 can describe a genuine GIF. Only a complete movie can release its image slot.
-      if (image && /\.gif$/i.test(filename) && await isConfirmedMovie(buffer, signal)) continue;
+      if (image && await isExtraMovie(item, batch, type, buffer, signal)) continue;
       const declared = matchingComfyMime(Buffer.from([0]), null, filename, image)
         || matchingComfyMime(Buffer.from([0]), header, '', image)
         || (image && mediaKind(item) === 'image');
@@ -793,6 +796,5 @@ export async function collectComfyOutputs(
   if (downloadError) throw downloadError;
   if (invalidOutput) throw invalidOutput;
   if (previewError) throw previewError;
-  const kind = image ? 'image' : 'video';
-  throw Object.assign(new Error(`Local generation completed without usable ${kind} output`), { code: 'LOCAL_OUTPUT_INVALID' });
+  throw Object.assign(new Error(`Local generation completed without usable ${image ? 'image' : 'video'} output`), { code: 'LOCAL_OUTPUT_INVALID' });
 }
