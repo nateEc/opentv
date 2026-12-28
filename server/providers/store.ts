@@ -259,7 +259,7 @@ export interface MediaGenerationResult {
   providerId: string;
   predictionId?: string;
   estimatedCostUsd?: number;
-  outputs: MediaAssetBuffer[]; leftOutMovie?: boolean; // an image batch had a movie named .gif
+  outputs: MediaAssetBuffer[]; leftOutMovie?: boolean; // see isExtraMovie
 }
 
 export { MissingProviderCredentialsError, ModelUnavailableError };

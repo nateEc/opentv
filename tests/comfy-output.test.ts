@@ -1,5 +1,4 @@
-import { setImmediate } from 'node:timers/promises';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProviderService } from '../server/providers/store.ts';
@@ -12,7 +11,6 @@ import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
 import { makeValidPng, VALID_MP3_BUFFER, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { generateLocalImage, generateLocalVideo } from '../server/providers/local-video.ts';
-import { LocalMediaSaveError, saveLocalMedia } from '../server/providers/local-media-save.ts';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 import { formatUserError } from '../web/src/utils/errorDisplay.ts';
 import { localMediaMessage } from '../web/src/i18n/local-media.ts';
@@ -416,8 +414,8 @@ async function mixedImageBatch(t: TestContext, engine: string, type: string, mid
   const providerId = 'local-minimax-h3';
   await service.upsertProvider({ id: providerId, kind: 'local-video', name: 'Test', enabled: true,
     baseUrl, notes: 'engine=' + engine });
-  const run = () => service.generateImage({
-    providerId, model: 'local/minimax-h3-image', prompt: 'blue', saveToPath: paths[0],
+  const run = (saveToPath = paths[0]) => service.generateImage({
+    providerId, model: 'local/minimax-h3-image', prompt: 'blue', saveToPath,
   });
   const saved = () => Promise.all(paths.map(file => readFile(file)));
   return { first, last, paths, run, saved };
@@ -457,10 +455,15 @@ for (const engine of ['comfyui', 'freevideo']) {
         assert.deepEqual(await saved(), [first[1], retry, last[1]]);
       });
     }
-    const extras: Candidate[] = [
-      ['clip.gif', VALID_MP4_BUFFER, 'video/mp4', 200, type, 'video/h264-mp4'],
-      ['clip.GIF', VALID_MP4_BUFFER, 'application/octet-stream', 200, type],
-    ];
+    for (const [name, mime, format] of [['clip.gif', 'video/mp4', 'video/h264-mp4'], ['clip.GIF', 'application/octet-stream']]) {
+      it(`${engine} returns both ${type} frames around the movie ${name} but does not number files`, async t => {
+        const { first, last, run, saved } = await mixedImageBatch(t, engine, type, [name, VALID_MP4_BUFFER, mime, 200, type, format], 2);
+        assert.deepEqual((await run('')).outputs.map(output => output.buffer), [first[1], last[1]]);
+        await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+        await assert.rejects(saved(), { code: 'ENOENT' });
+      });
+    }
+    const extras: Candidate[] = [];
     for (const ext of ['mpg', 'mpeg', 'ts', 'm2ts', 'AIFF', 'wma', 'wmv', 'flv']) {
       extras.push(['aux.' + ext, Buffer.alloc(0), undefined, 404, type]);
     }
@@ -500,7 +503,7 @@ for (const engine of ['comfyui', 'freevideo']) {
   } satisfies Record<string, [string, Buffer, string, string | undefined]>)) {
     it(`${engine} keeps all saved files when ${name} replaces the middle one`, async t => {
       const middle: Candidate = [filename, gif, 'image/gif', 200, 'output', format];
-      const { first, last, paths, run, saved } = await mixedImageBatch(t, engine, 'output', middle, 3);
+      const { first, last, run, saved } = await mixedImageBatch(t, engine, 'output', middle, 3);
       const previous = [first[1], gif, last[1]];
       await run();
       assert.deepEqual(await saved(), previous);
@@ -510,46 +513,9 @@ for (const engine of ['comfyui', 'freevideo']) {
       middle[2] = mime;
       await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
       assert.deepEqual(await saved(), previous);
-      // A deleted last file changes nothing: the GIF still stands at the second position.
-      await rm(paths[2]);
-      await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
-      assert.deepEqual(await Promise.all(paths.slice(0, 2).map(file => readFile(file))), previous.slice(0, 2));
     });
   }
 }
-
-it('writes a batch with a left out movie to new files only', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'opentv-left-out-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const [target, second, third] = ['f.png', 'f-2.png', 'f-3.png'].map(name => join(root, name));
-  const batch = (...buffers: Buffer[]) => ({
-    modelId: 'm', providerId: 'p', outputs: buffers.map(buffer => ({ buffer, mimeType: 'image/png' })),
-  });
-  const save = () => saveLocalMedia({ ...batch(png, png), leftOutMovie: true }, target);
-  const staged = async () => {
-    while (!(await readdir(root)).some(name => name.startsWith('.opentv-media-'))) await setImmediate();
-  };
-  const other = saveLocalMedia(batch(gif, gif, gif), target);
-  await staged();
-  const error = await save().then(() => assert.fail(), cause => cause); // waits for the batch above
-  await other;
-  assert.ok(error instanceof LocalMediaSaveError);
-  assert.equal(error.code, 'LOCAL_OUTPUT_INVALID');
-  await rm(target);
-  await assert.rejects(error.retrySave(), { code: 'LOCAL_OUTPUT_INVALID' });
-  assert.deepEqual(await readFile(second), gif);
-  await rm(second);
-  await error.retrySave(); // the third file is not in the way
-  assert.deepEqual(await Promise.all([target, second, third].map(file => readFile(file))), [png, png, gif]);
-  await rm(target);
-  await rm(second);
-  const last = save();
-  await staged();
-  await writeFile(second, gif); // another program
-  await assert.rejects(last);
-  assert.deepEqual(await readFile(second), gif);
-  await assert.rejects(readFile(target), { code: 'ENOENT' }); // the first file is taken back
-});
 
 it('saves both pictures when an extra movie shares its name with a sidecar', async t => {
   const frames = [makeValidPng(1), makeValidPng(2)];

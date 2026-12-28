@@ -2,7 +2,7 @@ import { constants, type Stats } from 'node:fs';
 import { access, chmod, readlink, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { copyFile, link, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from '../projects/project-files.ts';
+import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from '../projects/project-files.ts';
 import { assertActiveLibrary } from '../projects/library-scope.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
 import type { MediaGenerationResult } from './store.ts';
@@ -46,7 +46,7 @@ function guards(file: string, expected?: Stats) {
   } };
 }
 
-type Destination = { savedPath: string; buffer: Buffer; target: string; onlyNew?: boolean };
+type Destination = { savedPath: string; buffer: Buffer; target: string };
 
 function filename(file: string) {
   const name = path.basename(file);
@@ -216,10 +216,6 @@ async function publish(outputs: Destination[]) {
       const { target } = output;
       const dir = path.dirname(target);
       const previous = await existing(target);
-      // A left out movie can stand for a failed picture, so a saved file here may be the only copy of another one.
-      if (previous && output.onlyNew) {
-        throw Object.assign(new Error('This batch left out a movie and cannot replace saved files.'), { code: 'LOCAL_OUTPUT_INVALID' });
-      }
       let stage = stages.get(dir);
       if (!stage) {
         try {
@@ -269,11 +265,7 @@ async function publish(outputs: Destination[]) {
           await beforeRename();
           await updateExisting(file, file.previous, file.backup, undo);
         } else {
-          if (file.onlyNew) {
-            await beforeRename();
-            await link(file.next, file.target); // Unlike a rename, this fails if another process has just written the file.
-            await rm(file.next); // The undo below cannot rename a file onto its own second link.
-          } else await renameWithRetry(file.next, file.target, { ...check, beforeRename });
+          await renameWithRetry(file.next, file.target, { ...check, beforeRename });
           undo.push(() => undoNewFile(file, file.next, file.staged));
         }
       }
@@ -302,6 +294,10 @@ async function publish(outputs: Destination[]) {
 
 export async function saveLocalMedia(result: MediaGenerationResult, target?: string, cleanup?: () => Promise<void>) {
   if (!target || !result.outputs.length) return result;
+  if (result.leftOutMovie) {
+    // The movie may stand for a failed picture. The numbered files would then shift over saved ones.
+    throw Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID' });
+  }
   const ext = path.extname(target);
   const stem = ext ? target.slice(0, -ext.length) : target;
   const outputs = result.outputs.map((output, i) => ({
@@ -312,7 +308,7 @@ export async function saveLocalMedia(result: MediaGenerationResult, target?: str
     filename(first);
     await mkdir(path.dirname(first), { recursive: true });
     const destinations = await Promise.all(outputs.map(async ({ buffer, savedPath }) =>
-      ({ buffer, savedPath, target: await resolveTarget(savedPath), onlyNew: result.leftOutMovie })));
+      ({ buffer, savedPath, target: await resolveTarget(savedPath) })));
     if (new Set(destinations.map(file => file.target)).size !== destinations.length) {
       throw new Error('Multiple outputs resolve to the same file.');
     }
