@@ -2,17 +2,22 @@ import { canonicalizeVideoMode } from './model-capabilities.ts';
 import { getOrderedIncomingEntries } from './media-refs.ts';
 import type { AssetRef, CanvasDocument, CanvasNode, NodeType, StoryEntity } from './types.ts';
 
-function connectedText(source: CanvasNode, target?: NodeType) {
+function connectedText(source: CanvasNode, target?: NodeType, canvas?: CanvasDocument, planned?: ReadonlySet<string>) {
   const { prompt, outputText, mode, scriptShots, takeHistory } = source.data;
   const output = outputText?.trim();
   const input = prompt?.trim();
   if (target === 'image' && source.type === 'script' && mode === 'manual' && scriptShots?.length) {
-    // Caption edits rewrite outputText. Use the current visual brief unless
-    // the input is itself the serialized shot list copied by asset-drop.ts.
-    if (input) {
-      const imported = /^Shot \d+ \[.*?\] \(\d+(?:\.\d+)?s\):/.test(input);
-      return imported && output ? output : input;
-    }
+    // Imports store the formatted shots in prompt. Generated scripts keep the
+    // story idea there, even after the editor switches them to manual mode.
+    const imported = input && /^Shot -?(?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) \[.*?\] \(\d+(?:\.\d+)?s\):/s.test(input);
+    const generated = takeHistory?.some(take => take.mode !== 'manual' && take.textContent &&
+      (!input || take.prompt === input || take.prompt?.startsWith(input + '\n\n')));
+    if (output && (imported || generated)) return output;
+
+    // A manual take caches the combined prompt, without separating the local
+    // brief from connected text. Recompose it from the current inputs.
+    const connected = upstreamTextParts(getOrderedIncomingEntries(canvas, source.id), planned);
+    if (input || connected.length) return [input, ...connected].filter(Boolean).join('\n\n');
     // Clearing the brief must also suppress its cached copy from a manual run.
     if (output && takeHistory?.some(take => take.mode === 'manual' &&
         take.prompt?.trim() === output && take.textContent?.trim() === output)) return;
@@ -24,6 +29,7 @@ export function upstreamTextParts(
   entries: readonly { source: CanvasNode }[],
   planned?: ReadonlySet<string>,
   target?: NodeType,
+  canvas?: CanvasDocument,
 ): string[] {
   const parts: string[] = [];
   const seen = new Set<string>();
@@ -31,7 +37,7 @@ export function upstreamTextParts(
     if (source.type !== 'text' && source.type !== 'script' && source.type !== 'director') continue;
     if (seen.has(source.id)) continue;
     seen.add(source.id);
-    const text = connectedText(source, target);
+    const text = connectedText(source, target, canvas, planned);
     if (text) parts.push(text);
     else if (planned?.has(source.id)) parts.push(`__planned_text__:${source.id}`);
   }

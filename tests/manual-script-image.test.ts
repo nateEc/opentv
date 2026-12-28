@@ -8,6 +8,8 @@ import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { buildTextNodeDataFromContent } from '../shared/asset-drop.ts';
 import type { ScriptShot } from '../shared/types.ts';
 import { upstreamTextParts } from '../shared/canvas-inputs.ts';
+import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
+import { resolveNodeModeSwitchPatch } from '../web/src/components/canvas/nodeModeSelection.ts';
 import { editShot, manualScript } from '../web/src/components/canvas/nodes/scriptShotEdit.ts';
 import { VALID_PNG_BUFFER } from './fixtures/media.ts';
 
@@ -18,7 +20,7 @@ const shots: ScriptShot[] = ['Arrival', 'Departure', 'Return'].map((title, index
   scene: 'Platform ' + index, dialogue: 'Caption ' + index, visualPrompt: 'A distinct angle ' + index,
 }));
 
-async function storyboard(t: TestContext) {
+async function storyboard(t: TestContext, imagePrompt = frame, generate = false) {
   const dir = await mkdtemp(join(tmpdir(), 'manual-script-image-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = new ProjectStore(dir);
@@ -27,12 +29,13 @@ async function storyboard(t: TestContext) {
   const { node: script } = await store.addNode(...ids, {
     type: 'script', data: { mode: 'manual', prompt: original, scriptShots: shots },
   });
-  const { node: image } = await store.addNode(...ids, { type: 'image', data: { prompt: frame } });
+  const { node: image } = await store.addNode(...ids, { type: 'image', data: { prompt: imagePrompt } });
   await store.connectNodes(...ids, { source: script.id, sourceHandle: 'out_text', target: image.id, targetHandle: 'prompt' });
   const prompts: string[] = [];
   const unexpected = async () => assert.fail('Only the image provider should be called');
-  const executor = new WorkflowExecutor(store, {
-    generateText: unexpected, generateAudio: unexpected, generateVideo: unexpected,
+  const executor = (projects = store) => new WorkflowExecutor(projects, {
+    generateText: generate ? async () => ({ model: 'text', text: JSON.stringify({ shots }) }) : unexpected,
+    generateAudio: unexpected, generateVideo: unexpected,
     async generateImage(input) {
       prompts.push(input.prompt);
       return { model: 'image', outputs: [{ buffer: VALID_PNG_BUFFER, mimeType: 'image/png' }] };
@@ -40,10 +43,17 @@ async function storyboard(t: TestContext) {
   });
   return {
     update: (data: Partial<typeof script.data>) => store.updateNode(...ids, script.id, { data }),
-    runScript: () => executor.runNode(...ids, script.id),
+    runScript: () => executor().runNode(...ids, script.id),
+    async connectText() {
+      const { node } = await store.addNode(...ids, { type: 'text', data: { prompt: 'Blue coat' } });
+      await store.connectNodes(...ids, { source: node.id, sourceHandle: 'out_text', target: script.id, targetHandle: 'prompt' });
+    },
     async render() {
+      const reopened = new ProjectStore(dir);
+      const saved = await reopened.getCanvas(...ids);
+      assert.equal(validateCanvasNodeInputs(saved, saved.nodes.find(n => n.id === image.id)!), null);
       const count = prompts.length;
-      await executor.runNode(...ids, image.id);
+      await executor(reopened).runNode(...ids, image.id);
       assert.equal(prompts.length, count + 1);
       return prompts[count];
     },
@@ -108,3 +118,57 @@ test('other sources and non-image consumers retain the selected take', async t =
   await update({ mode: 'chat' });
   assert.equal(await render(), frame + '\n\nSelected take');
 });
+
+for (const imagePrompt of [frame, '']) {
+  const prefix = imagePrompt ? imagePrompt + '\n\n' : '';
+  for (const local of ['', original]) {
+    test(`connected text survives brief edits (local=${!!local}, image=${!!imagePrompt})`, async t => {
+      const { update, connectText, runScript, render } = await storyboard(t, imagePrompt);
+      await connectText();
+      await update({ prompt: local });
+      await runScript();
+      assert.equal(await render(), prefix + (local ? local + '\n\n' : '') + 'Blue coat');
+      await update({ prompt: '' });
+      assert.equal(await render(), prefix + 'Blue coat');
+      const edited = editShot(shots[0], { ...shots[0], dialogue: '' })!;
+      await update({ ...manualScript(shots.with(0, edited)), prompt: 'New station' });
+      assert.equal(await render(), prefix + 'New station\n\nBlue coat');
+      await runScript();
+      await update({ prompt: '' });
+      assert.equal(await render(), prefix + 'Blue coat');
+    });
+  }
+
+  for (const [index, title] of [[1, 'First\nstop'], [1.5, 'Halfway'], [-2, 'Before']] as const) {
+    test(`imported shot ${index} uses edited text (image=${!!imagePrompt})`, async t => {
+      const { update, runScript, render } = await storyboard(t, imagePrompt);
+      const imported = buildTextNodeDataFromContent(JSON.stringify([{ ...shots[0], index, title }]), 'shots.json');
+      const [row] = imported.scriptShots!;
+      const patch = manualScript([editShot(row, { ...row, scene: 'New platform', dialogue: '' })!]);
+      await update({ prompt: imported.prompt, ...patch });
+      await runScript();
+      assert.equal(await render(), prefix + patch.outputText);
+    });
+  }
+
+  for (const mode of ['chat', 'director']) {
+    test(`generated ${mode} shots supply the manual summary (image=${!!imagePrompt})`, async t => {
+      const { update, runScript, render } = await storyboard(t, imagePrompt, true);
+      await update({ mode, scriptShots: [] });
+      const { node } = await runScript();
+      const rows = node.data.scriptShots!;
+      const switched = resolveNodeModeSwitchPatch({
+        nodeType: 'script', nodeData: node.data, modeId: 'manual', models: [], providers: [], accountStatus: null,
+      });
+      await update(switched);
+      assert.equal(await render(), prefix + manualScript(rows).outputText);
+      const patch = manualScript(rows.with(0, editShot(rows[0], { ...rows[0], scene: 'New pier', dialogue: '' })!));
+      await update(patch);
+      assert.equal(await render(), prefix + patch.outputText);
+      await runScript();
+      assert.equal(await render(), prefix + patch.outputText);
+      await update({ prompt: 'New visual brief' });
+      assert.equal(await render(), prefix + 'New visual brief');
+    });
+  }
+}
