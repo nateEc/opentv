@@ -102,6 +102,8 @@ test('Agnes video readiness requires a key and the selected official channel', (
   for (const baseUrl of [
     'https://api.agnes-ai.cn.example/v1', 'https://api.agnes-ai.cn/proxy/v1', 'http://api.agnes-ai.cn/v1',
     'http://api.agnes-ai.cn', 'https://api.agnes-ai.cn:9443', 'https://user@api.agnes-ai.cn',
+    'https://api.agnes-ai.cn/?', 'https://apihub.agnes-ai.com/#',
+    'https://api.agnes-ai.cn/v1?proxy', 'https://apihub.agnes-ai.com/v1#other',
     'https://api.agnes-ai.cn/?proxy', 'https://api.agnes-ai.cn/#other', 'https://apihub.agnes-ai.com/v2',
   ]) {
     assert.equal(blocked({ baseUrl }), true);

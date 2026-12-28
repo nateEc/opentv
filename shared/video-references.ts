@@ -49,10 +49,11 @@ export function referenceBase(raw: string, protocol: ReferenceProtocol) {
 }
 
 export function agnesApiBase(url: URL | null) {
-  if (!url || url.username || url.password || /[?#]/.test(url.href)) return;
+  if (!url || url.username || url.password || url.search || url.hash) return;
   if (url.origin !== 'https://api.agnes-ai.cn' && url.origin !== 'https://apihub.agnes-ai.com') return;
   const path = url.pathname.replace(/\/+$/, '');
-  if (!path || path === '/v1') return url.origin + '/v1';
+  // Saved /v1 channels can include empty delimiters. Root aliases must be bare.
+  if (path === '/v1' || (!path && !/[?#]/.test(url.href))) return url.origin + '/v1';
 }
 
 // Direct services have a fixed API root. Never rewrite relay paths or saved credential bindings.
