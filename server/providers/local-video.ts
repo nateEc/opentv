@@ -84,7 +84,7 @@ export interface LocalVideoGenerationOptions {
 }
 
 export interface LocalImageGenerationOptions {
-  saveToPath?: string; workflow?: PreparedImageWorkflow;
+  workflow?: PreparedImageWorkflow;
   beforeDispatch?: () => Promise<void>;
   baseUrl?: string;
   apiKey?: string;
@@ -433,7 +433,7 @@ async function runComfyPromptAndDownload(opts: {
   baseUrl: string;
   apiKey?: string;
   workflow: Record<string, unknown>;
-  preferImages?: boolean; saveToPath?: string;
+  preferImages?: boolean;
   signal?: AbortSignal;
   onProgress?: (status: string) => void | Promise<void>;
 }): Promise<LocalGenerationResult> {
@@ -507,7 +507,7 @@ async function runComfyPromptAndDownload(opts: {
       signal: withTimeout(opts.signal, 120_000),
     });
     return { response, sourceUrl };
-  }, opts.saveToPath);
+  });
   await opts.onProgress?.('Local generation complete');
   return { outputs, predictionId: promptId };
 }
@@ -885,7 +885,7 @@ export async function generateLocalImage(
     baseUrl,
     apiKey: opts.apiKey,
     workflow,
-    preferImages: true, saveToPath: opts.saveToPath,
+    preferImages: true,
     signal: opts.signal,
     onProgress: opts.onProgress,
   });

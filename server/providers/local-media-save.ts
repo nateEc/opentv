@@ -292,22 +292,13 @@ async function publish(outputs: Destination[]) {
   }
 }
 
-function outputPath(target: string, index: number) {
-  const ext = path.extname(target);
-  const stem = ext ? target.slice(0, -ext.length) : target;
-  return index === 0 ? target : `${stem}-${index + 1}${ext}`;
-}
-
-/** Files are numbered by position. If an earlier batch had more pictures, a movie left out of this one took a picture's place. */
-export async function assertNoSavedOutput(target: string | undefined, index: number) {
-  if (target && await existing(outputPath(target, index))) {
-    throw Object.assign(new Error('Local generation returned fewer images than are already saved'), { code: 'LOCAL_OUTPUT_INVALID' });
-  }
-}
-
 export async function saveLocalMedia(result: MediaGenerationResult, target?: string, cleanup?: () => Promise<void>) {
   if (!target || !result.outputs.length) return result;
-  const outputs = result.outputs.map((output, i) => ({ ...output, savedPath: outputPath(target, i) }));
+  const ext = path.extname(target);
+  const stem = ext ? target.slice(0, -ext.length) : target;
+  const outputs = result.outputs.map((output, i) => ({
+    ...output, moved: undefined, savedPath: i === 0 ? target : `${stem}-${i + 1}${ext}`,
+  }));
   async function write() {
     const first = outputs[0].savedPath;
     filename(first);
@@ -325,6 +316,12 @@ export async function saveLocalMedia(result: MediaGenerationResult, target?: str
     for (const dir of dirs) writes.set(dir, gate.promise);
     try {
       await Promise.all(previous);
+      // The file at the new position may be another picture that the movie replaced.
+      for (const [i, { savedPath }] of outputs.entries()) {
+        if (result.outputs[i].moved && await existing(savedPath)) {
+          throw Object.assign(new Error('An image that changed position would replace a saved file.'), { code: 'LOCAL_OUTPUT_INVALID' });
+        }
+      }
       await publish(destinations);
     } finally {
       gate.resolve();

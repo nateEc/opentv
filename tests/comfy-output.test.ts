@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProviderService } from '../server/providers/store.ts';
@@ -11,6 +11,7 @@ import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
 import { makeValidPng, VALID_MP3_BUFFER, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { generateLocalImage, generateLocalVideo } from '../server/providers/local-video.ts';
+import { LocalMediaSaveError, saveLocalMedia } from '../server/providers/local-media-save.ts';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 import { formatUserError } from '../web/src/utils/errorDisplay.ts';
 import { localMediaMessage } from '../web/src/i18n/local-media.ts';
@@ -498,7 +499,7 @@ for (const engine of ['comfyui', 'freevideo']) {
   } satisfies Record<string, [string, Buffer, string, string | undefined]>)) {
     it(`${engine} keeps all saved files when ${name} replaces the middle one`, async t => {
       const middle: Candidate = [filename, gif, 'image/gif', 200, 'output', format];
-      const { first, last, run, saved } = await mixedImageBatch(t, engine, 'output', middle, 3);
+      const { first, last, paths, run, saved } = await mixedImageBatch(t, engine, 'output', middle, 3);
       const previous = [first[1], gif, last[1]];
       await run();
       assert.deepEqual(await saved(), previous);
@@ -508,9 +509,35 @@ for (const engine of ['comfyui', 'freevideo']) {
       middle[2] = mime;
       await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
       assert.deepEqual(await saved(), previous);
+      // A deleted last file changes nothing: the GIF still stands at the second position.
+      await rm(paths[2]);
+      await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+      assert.deepEqual(await Promise.all(paths.slice(0, 2).map(file => readFile(file))), previous.slice(0, 2));
     });
   }
 }
+
+it('checks the new position of a picture again on every save', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'opentv-moved-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const target = join(root, 'f.png');
+  const second = join(root, 'f-2.png');
+  const outputs = [{ buffer: png, mimeType: 'image/png' }, { buffer: png, mimeType: 'image/png', moved: true }];
+  const save = () => saveLocalMedia({ modelId: 'm', providerId: 'p', outputs }, target);
+  await writeFile(join(root, 'f-3.png'), 'unrelated');
+  await mkdir(target);
+  const error = await save().then(() => assert.fail(), cause => cause);
+  assert.ok(error instanceof LocalMediaSaveError);
+  await rm(target, { recursive: true });
+  const batch = [png, gif, png].map(buffer => ({ buffer, mimeType: 'image/png' }));
+  const other = saveLocalMedia({ modelId: 'm', providerId: 'p', outputs: batch }, target);
+  await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' }); // waits for the batch above
+  await other;
+  await assert.rejects(error.retrySave(), { code: 'LOCAL_OUTPUT_INVALID' });
+  assert.deepEqual(await readFile(second), gif);
+  await rm(second);
+  assert.deepEqual((await error.retrySave()).outputs.map(output => output.moved), [undefined, undefined]);
+});
 
 it('saves both pictures when an extra movie shares its name with a sidecar', async t => {
   const frames = [makeValidPng(1), makeValidPng(2)];

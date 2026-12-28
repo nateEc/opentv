@@ -7,7 +7,6 @@ import { isJsonStreamNumber, isStreamCount, isStreamField, isStreamNumber } from
 import { isHttpErrorDetail, isSerializedTransferFailure, isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader } from '../media/validate-media.ts';
-import { assertNoSavedOutput } from './local-media-save.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
 import { localImageMime } from './local-image-format.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
@@ -658,14 +657,14 @@ function couldBeVideo(item: ComfyHistoryOutputItem) {
 // Preview files can expire independently. Only fall back to them if no saved result succeeded.
 export async function collectComfyOutputs(
   items: ComfyHistoryOutputItem[], image: boolean, signal: AbortSignal | undefined,
-  download: (item: ComfyHistoryOutputItem) => Promise<{ response: Response; sourceUrl: string }>, saveToPath?: string,
+  download: (item: ComfyHistoryOutputItem) => Promise<{ response: Response; sourceUrl: string }>,
 ) {
   const saved = items.filter(item => item.type !== 'input' && item.type !== 'temp');
   const previews = items.filter(item => item.type === 'temp');
   let downloadError: Error | undefined, invalidOutput: Error | undefined, previewError: Error | undefined;
   for (const batch of [saved, previews]) {
     const outputs = [];
-    let extraMovie = false;
+    let extraMovie = false; // later pictures take an earlier position than in the workflow
     let unsupportedVideo: Error | undefined;
     let missingOutput: Error | undefined;
     for (const item of batch) {
@@ -731,7 +730,7 @@ export async function collectComfyOutputs(
       }
       if (mimeType) {
         if (unsupportedVideo) missingOutput ??= unsupportedVideo;
-        outputs.push({ buffer, mimeType, sourceUrl });
+        outputs.push({ buffer, mimeType, sourceUrl, ...(extraMovie && { moved: true }) });
         continue;
       }
       if (image && await isExtraMovie(item, type, buffer, signal)) {
@@ -762,7 +761,6 @@ export async function collectComfyOutputs(
     if (outputs.length) {
       // The saver numbers files by position. Never compact a partially downloaded batch.
       if (missingOutput) throw missingOutput;
-      if (extraMovie) await assertNoSavedOutput(saveToPath, outputs.length);
       return outputs;
     }
   }

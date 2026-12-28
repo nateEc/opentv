@@ -248,7 +248,7 @@ export interface MediaAssetBuffer {
   buffer: Buffer;
   mimeType: string;
   sourceUrl?: string;
-  savedPath?: string;
+  savedPath?: string; moved?: boolean; // an extra movie before it was left out
 }
 
 export interface MediaGenerationResult {
@@ -2854,7 +2854,7 @@ export class ProviderService {
     if (provider.kind === 'imagineart') return generateImagineArtImage(provider, model, req, saveOutputIfRequested);
 
     if (local) {
-      const res = await generateLocalImage({ ...local, saveToPath: req.saveToPath });
+      const res = await generateLocalImage(local);
       return saveLocalMedia({
         imageEdited: Boolean(local.referenceImages?.length),
         modelId: model.id,
