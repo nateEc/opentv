@@ -670,7 +670,7 @@ export async function setupMcpHost(options: SetupMcpHostOptions): Promise<SetupM
 
 async function setupMcpHostUnlocked(
   options: SetupMcpHostOptions,
-  internalOpts: { expectedEntry?: string; sync?: boolean; auto?: boolean; repair?: boolean; sharedSkills?: boolean; skipConflicts?: Set<string> } = {},
+  internalOpts: { expectedEntry?: string; adopt?: boolean; sync?: boolean; auto?: boolean; repair?: boolean; sharedSkills?: boolean; skipConflicts?: Set<string> } = {},
 ): Promise<SetupMcpHostResult> {
   const env = options.env ?? process.env;
   const host = normalizeMcpHost(options.host);
@@ -744,7 +744,7 @@ async function setupMcpHostUnlocked(
   if (transportMode === 'http') {
     const chosen = !!options.endpoint?.trim() && endpoint !== options.session?.endpoint;
     record.desktopEndpoint = chosen ? 'custom' : sessionProfile(options.session, env);
-    if (chosen) record.chosenEndpoint = true;
+    if (chosen && !internalOpts.adopt) record.chosenEndpoint = true;
   }
   let configFile: string | undefined;
   if (!options.launcherOnly && isSupportedMcpHost(host)) {
@@ -1971,7 +1971,7 @@ async function bootstrapDetectedMcpHostsUnlocked(
       const result = await setupMcpHostUnlocked({
         host, transport: hostTransport, session: options.session, endpoint: hostEndpoint, repoRoot, home, projectsDir, configFile,
         skillsDirectory, installSkills, dryRun, nodeBinary: options.nodeBinary, appVersion, platform, execPath, env,
-      }, { auto: !existing.present, expectedEntry: fingerprint(existing.present ? existing.raw : undefined),
+      }, { adopt: true, auto: !existing.present, expectedEntry: fingerprint(existing.present ? existing.raw : undefined),
         sharedSkills, skipConflicts: skippedSkills });
       if (skillsDirectory) installedDirs.add(skillDirectoryKey(skillsDirectory));
       connectedHosts.push(host);

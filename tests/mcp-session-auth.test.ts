@@ -283,6 +283,21 @@ test('a record from before endpoints were marked as chosen follows the port Stud
   assert.equal((await entries())[0].url, session.endpoint, 'a blank endpoint is no choice');
 });
 
+test('an entry that Studio adopts by itself is no chosen endpoint', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'studio-adopt-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const env = { HOME: root, USERPROFILE: root };
+  const old = 'http://127.0.0.1:44621/mcp';
+  await mkdir(path.join(root, '.cursor'));
+  await writeFile(path.join(root, '.cursor', 'mcp.json'), JSON.stringify({ mcpServers: { opentv: { url: old } } }));
+  const options = { home: path.join(root, 'home'), projectsDir: root, env };
+  const adopted = await bootstrapDetectedMcpHosts({ ...options, endpoint: old, installSkills: false });
+  assert.ok(adopted.connectedHosts.includes('cursor'), JSON.stringify(adopted));
+  const clients = getClientConfigs('http://127.0.0.1:45631', process.cwd(), [], undefined, await inspectMcpHostStatuses(options)).clients;
+  const cursor = clients.find(client => client.hostId === 'cursor')!;
+  assert.equal(JSON.parse(cursor.httpConfigText).mcpServers.opentv.url, 'http://127.0.0.1:45631/mcp');
+});
+
 test('custom handoffs explain how to connect when Studio cannot see the same setup', async t => {
   const home = await mkdtemp(path.join(tmpdir(), 'custom-handoff-'));
   t.after(() => rm(home, { recursive: true, force: true }));
