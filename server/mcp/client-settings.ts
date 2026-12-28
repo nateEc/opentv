@@ -50,7 +50,7 @@ export function clientEndpoints(
   for (const [host, record] of Object.entries(saved)) {
     const status = statuses[host];
     if (!status || status.transport !== 'http' || status.status === 'external_conflict') continue;
-    if (record.transport !== 'http' || record.desktopEndpoint !== 'custom') continue;
+    if (record.transport !== 'http' || !record.chosenEndpoint) continue;
     if (typeof record.endpoint !== 'string' || !isStudioEndpoint(record.endpoint)) continue;
     endpoints.set(host, new URL(record.endpoint).origin + '/mcp');
   }

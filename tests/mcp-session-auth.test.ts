@@ -245,6 +245,44 @@ test('manual client snippets honor the inspected launcher and only their own HTT
   assert.equal(automatic.httpConfigText, buddy.httpConfigText);
 });
 
+test('a record from before endpoints were marked as chosen follows the port Studio uses now', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'studio-upgrade-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const options = { home: root, projectsDir: root, env: { HOME: root, USERPROFILE: root }, transport: 'http' as const };
+  const old = 'http://127.0.0.1:44227/mcp';
+  const session = { endpoint: 'http://127.0.0.1:46725/mcp', token: 'fixture-session' };
+  for (const host of ['workbuddy', 'cursor']) await setupMcpHost({ ...options, host, endpoint: old });
+  const entries = async () => {
+    const report = await inspectMcpHostStatuses({ ...options, session });
+    const { clients } = getClientConfigs('http://127.0.0.1:46725', process.cwd(), [], session, report);
+    return ['workbuddy', 'cursor'].map(host => {
+      const client = clients.find(item => item.hostId === host)!;
+      return { ...JSON.parse(client.httpConfigText).mcpServers.opentv, command: client.httpSetupCommand };
+    });
+  };
+  for (const entry of await entries()) {
+    assert.equal(entry.url, old);
+    assert.equal(entry.headers, undefined, 'the session must not reach another server');
+  }
+
+  // Older versions stored a port that Studio picked itself in exactly the same way.
+  const statePath = path.join(root, 'install-state.json');
+  const state = JSON.parse(await readFile(statePath, 'utf8'));
+  for (const host of ['workbuddy', 'cursor']) {
+    assert.equal(state.hosts[host].desktopEndpoint, 'custom');
+    delete state.hosts[host].chosenEndpoint;
+  }
+  await writeFile(statePath, JSON.stringify(state));
+  for (const entry of await entries()) {
+    assert.equal(entry.url, session.endpoint);
+    assert.equal(entry.headers.Authorization, 'Bearer ' + session.token);
+    assert.doesNotMatch(entry.command, /44227/);
+  }
+
+  await setupMcpHost({ ...options, host: 'workbuddy', endpoint: '  ' });
+  assert.equal((await entries())[0].url, session.endpoint, 'a blank endpoint is no choice');
+});
+
 test('custom handoffs explain how to connect when Studio cannot see the same setup', async t => {
   const home = await mkdtemp(path.join(tmpdir(), 'custom-handoff-'));
   t.after(() => rm(home, { recursive: true, force: true }));

@@ -217,6 +217,8 @@ export interface HostInstallRecord {
   written?: string;
   entryHash?: string;
   desktopEndpoint?: McpSession['profile'] | 'custom';
+  /** Somebody named the endpoint. Older records say 'custom' for automatic ports too. */
+  chosenEndpoint?: true;
   restoreEntry?: boolean;
   transport: 'stdio' | 'http';
   configFile?: string;
@@ -739,8 +741,11 @@ async function setupMcpHostUnlocked(
   const changes: Change[] = [];
   const now = new Date().toISOString();
   const record: HostInstallRecord = { transport: transportMode, skillsDirectory, launcherPath, endpoint, updatedAt: now };
-  if (transportMode === 'http') record.desktopEndpoint = !options.endpoint || endpoint === options.session?.endpoint
-    ? sessionProfile(options.session, env) : 'custom';
+  if (transportMode === 'http') {
+    const chosen = !!options.endpoint?.trim() && endpoint !== options.session?.endpoint;
+    record.desktopEndpoint = chosen ? 'custom' : sessionProfile(options.session, env);
+    if (chosen) record.chosenEndpoint = true;
+  }
   let configFile: string | undefined;
   if (!options.launcherOnly && isSupportedMcpHost(host)) {
     configFile = path.resolve(options.configFile ?? saved?.configFile ?? defaultHostConfigPath(host, env, platform));
