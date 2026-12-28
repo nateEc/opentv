@@ -510,11 +510,13 @@ function buildClipVideoFilter(
   height: number,
   fps: number,
   speed: number,
+  frames?: number,
 ): string {
   const parts: string[] = [
     // FFmpeg 7.1 can drop the last frame when scale precedes fps.
     ...(speed !== 1 ? [`setpts=PTS/${speed.toFixed(4)}`] : []),
-    `fps=${fps}`,
+    `fps=${fps}${frames ? ':start_time=0' : ''}`,
+    ...(frames ? ['tpad=stop_mode=clone:stop=-1', `trim=end_frame=${frames}`] : []),
     `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1`,
   ];
   const presetFilter = resolveFilterPreset(clip.filterPreset);
@@ -571,6 +573,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 
   try {
     const normalizedPaths: string[] = [];
+    let trimSeconds = 0;
 
     for (let i = 0; i < options.clips.length; i++) {
       options.signal?.throwIfAborted();
@@ -627,7 +630,6 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         clip.speed !== undefined && Number.isFinite(clip.speed)
           ? Math.max(0.5, Math.min(2.0, clip.speed))
           : 1;
-      const vf = buildClipVideoFilter(clip, width, height, fps, speed);
 
       const args: string[] = ['-y'];
       if (clip.trimStartSec !== undefined && clip.trimStartSec > 0) {
@@ -642,38 +644,31 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       }
       args.push('-i', absClipPath);
 
+      const requested = trimSourceDur !== undefined ? trimSourceDur / speed
+        : clip.durationSec && clip.durationSec > 0 ? clip.durationSec : undefined;
+      const available = (probe.videoDurationSec ?? probe.durationSec) - Math.max(0, clip.trimStartSec ?? 0);
+      let seconds = Math.min(Math.max(0, available) / speed, requested ?? Infinity);
+      let frames: number | undefined;
+      if (trimSourceDur !== undefined && seconds > 0) {
+        // Round cumulative cuts so fractional frames carry over to later trims.
+        const startFrame = Math.round(trimSeconds * fps);
+        trimSeconds += seconds;
+        frames = Math.max(1, Math.round(trimSeconds * fps) - startFrame);
+        seconds = frames / fps;
+      }
+      const vf = buildClipVideoFilter(clip, width, height, fps, speed, frames);
       const useOriginalAudio = keepClipAudio && probe.hasAudio && clip.muted !== true;
       if (!useOriginalAudio) {
-        const rawSourceDur =
-          trimSourceDur !== undefined
-            ? trimSourceDur
-            : clip.durationSec !== undefined && clip.durationSec > 0
-              ? clip.durationSec * speed
-              : probe.durationSec > 0
-                ? probe.durationSec
-                : 5;
-        const silentDur = Math.max(0.5, rawSourceDur / speed);
-        args.push(
-          '-f',
-          'lavfi',
-          '-t',
-          String(silentDur),
-          '-i',
-          'anullsrc=channel_layout=stereo:sample_rate=44100',
-        );
+        const silentDur = frames ? seconds : Math.max(0.5, requested ?? (probe.durationSec || 5) / speed);
+        args.push('-f', 'lavfi', '-t', String(silentDur), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
       }
 
-      if (trimSourceDur === undefined && clip.durationSec !== undefined && clip.durationSec > 0) {
-        args.push('-t', String(clip.durationSec));
-      }
+      if (trimSourceDur === undefined && requested !== undefined) args.push('-t', String(requested));
 
       args.push('-vf', vf);
 
       if (useOriginalAudio) {
         const afParts: string[] = [];
-        const seconds = Math.min(
-          Math.max(0, (probe.videoDurationSec ?? probe.durationSec) - Math.max(0, clip.trimStartSec ?? 0)) / speed,
-          trimSourceDur !== undefined ? trimSourceDur / speed : clip.durationSec && clip.durationSec > 0 ? clip.durationSec : Infinity);
         if (speed !== 1) {
           afParts.push(`atempo=${speed.toFixed(4)}`);
         }
@@ -690,10 +685,13 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         if (fadeOut) afParts.push(fadeOut);
         // Sound that ends before its picture would pull later clips' sound forward across transitions.
         afParts.push(`apad=whole_dur=${seconds.toFixed(6)}`);
+        if (frames) afParts.push(`atrim=duration=${seconds.toFixed(6)}`);
         args.push('-af', afParts.join(','));
         args.push('-map', '0:v:0', '-map', '0:a:0');
       } else {
-        args.push('-map', '0:v:0', '-map', '1:a:0', '-shortest');
+        args.push('-map', '0:v:0', '-map', '1:a:0');
+        // -shortest can drop the last frame even when silence matches the frame count.
+        if (!frames) args.push('-shortest');
       }
 
       args.push(

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { resolveMediaBinaries, stitchClips, videoEncoderArgs, type StitchOptions } from '../server/media/ffmpeg.ts';
+import { probeMedia, resolveMediaBinaries, stitchClips, videoEncoderArgs, type StitchOptions } from '../server/media/ffmpeg.ts';
 
 const exec = promisify(execFile);
 const { ffmpeg, ffprobe } = await resolveMediaBinaries();
@@ -43,7 +43,7 @@ test('clip audio and transitions stay aligned with the picture',
       const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.length / 2);
       const peak = (from: number, to: number) =>
         samples.subarray(from * rate, to * rate).reduce((max, sample) => Math.max(max, Math.abs(sample)), 0);
-      return { frames: Number(frames), peak, outputPath };
+      return { frames: Number(frames), peak, samples, outputPath };
     };
 
     await t.test('added music keeps every frame and plays to the end', async () => {
@@ -157,6 +157,27 @@ test('clip audio and transitions stay aligned with the picture',
         '-vf', 'scale=2:1:flags=area', '-pix_fmt', 'gray', '-f', 'rawvideo', '-',
       ], { encoding: 'buffer' });
       assert.ok(Math.abs(halves[0] - halves[1]) > 150, 'both clips must be visible during the wipe');
+    });
+
+    await t.test('fractional trims keep the final cut and sound on the cumulative timeline', async () => {
+      const trims = Array.from({ length: 10 }, () => ({
+        path: full, muted: true, trimStartSec: 0.1, trimEndSec: 0.9, brightness: -1, transitionIn: 'wipeleft',
+      }));
+      const { frames, samples, outputPath } = await render('fractional', {
+        clips: [...trims, { path: full, trimEndSec: 1, brightness: 1 }],
+      });
+      const { stdout: pixels } = await exec(ffmpeg!, [
+        '-v', 'error', '-i', outputPath, '-vf', 'scale=1:1:flags=area',
+        '-pix_fmt', 'gray', '-f', 'rawvideo', '-',
+      ], { encoding: 'buffer' });
+      const cutFrame = pixels.findIndex(value => value > 200);
+      const onset = samples.findIndex(sample => Math.abs(sample) > 1000) / rate;
+      const { durationSec } = await probeMedia(outputPath);
+      const timing = `cut ${cutFrame / fps}s, audio ${onset}s, duration ${durationSec}s (${frames} frames)`;
+      assert.ok(Math.abs(cutFrame - 8 * fps) <= 1, timing);
+      assert.ok(Math.abs(onset - 8) <= 1 / fps, timing);
+      assert.ok(Math.abs(frames - 9 * fps) <= 1, timing);
+      assert.ok(Math.abs(durationSec - 9) <= 1 / fps, timing);
     });
 
     await t.test('a trim past the end of the sound still mixes', async () => {
