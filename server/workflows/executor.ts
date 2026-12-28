@@ -218,7 +218,7 @@ function resolveEditorShots(
     }
   };
   if (connectedShots.length) {
-    connectedShots.forEach((shot, index, all) => { if (!shot.visualBindingDetached || !all.some(hasVisual)) bind(shot, index); });
+    connectedShots.forEach((shot, index, all) => { if (!shot.visualBindingDetached || all.every(s => s.visualBindingDetached)) bind(shot, index); });
   } else {
     const visualIds = new Set(canvas.nodes.filter(n => n.type === 'image' || n.type === 'video').map(n => n.id));
     const children = new Map<string, string[]>();

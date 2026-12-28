@@ -17,7 +17,7 @@ import { stitchCase, stitchCases } from './helpers/stitch-cases.ts';
 const exec = promisify(execFile);
 const tones = 'ABCXY';
 
-async function fixture(t: TestContext, render = false, longVoice?: string) {
+async function fixture(t: TestContext, render = false, longVoice = 0) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'stitch-rules-'));
   const server = await createServer({ projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
     templatesPath: path.join(root, 'templates.json'), enableWatcher: false });
@@ -33,7 +33,7 @@ async function fixture(t: TestContext, render = false, longVoice?: string) {
     const kind = tones.includes(key) ? 'audio' : /\d/.test(key) ? 'video' : 'image';
     const name = key + { audio: '.wav', video: '.mp4', image: '.png' }[kind];
     const relativePath = 'assets/' + { audio: 'audio', video: 'videos', image: 'images' }[kind] + '/' + name;
-    const buffer = kind === 'audio' ? tone(key, key === longVoice ? 1.5 : 0.32) : kind === 'image' ? image : video;
+    const buffer = kind === 'audio' ? tone(key, key === 'X' && longVoice || 0.32) : kind === 'image' ? image : video;
     await writeFile(path.join(project.rootDir, relativePath), buffer);
     media[key] = { id: key, kind, relativePath, name, createdAt: '', durationSec: kind === 'audio' ? 0.32 : 1 };
   }
@@ -190,10 +190,10 @@ test('shared and template bundles keep shot links, captions and voices in anothe
   }
 });
 
-test('voices without a clip fill free cuts and never delay a voice tied to one', () => {
+test('voices without a clip work around tied voices unless that would cut a recording short', () => {
   const cuts = [0, 1, 2, 3];
   const plan = (voices: Array<{ durationSec: number; clipIndex?: number }>) => [...scheduleVoices(voices, cuts, 4).entries()]
-    .sort(([a], [b]) => voices.indexOf(a) - voices.indexOf(b)).map(([, start]) => start);
+    .sort(([a], [b]) => voices.indexOf(a) - voices.indexOf(b)).map(([, start]) => Number(start.toFixed(3)));
   const short = { durationSec: 0.3 };
   assert.deepEqual(plan([{ ...short }, { ...short }, { ...short }]), [0, 1, 2]);
   assert.deepEqual(plan([{ durationSec: 1.5 }, { ...short }]), [0, 1.5]);
@@ -202,17 +202,20 @@ test('voices without a clip fill free cuts and never delay a voice tied to one',
   assert.deepEqual(plan([{ ...short, clipIndex: 2 }, { durationSec: 1.5, clipIndex: 1 }]), [2.5, 1]);
   assert.deepEqual(plan([...cuts.map(clipIndex => ({ ...short, clipIndex })), { ...short }]), [0, 1, 2, 3, 0.5]);
   // A cut near the end must not cost a recording that fits an earlier gap.
-  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short }, { durationSec: 2.5 }]), [1, 0, 1.5]);
+  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short }, { durationSec: 2.5 }]), [1, 0, 1.3]);
   assert.deepEqual(plan([{ ...short, clipIndex: 2 }, { durationSec: 1.4 }, { durationSec: 1.4 }, { durationSec: 0.4 }]),
-    [2, 0, 2.5, 1.4]);
+    [2.8, 0, 1.4, 3.1]);
+  // Delaying a tied voice is pointless when a recording is lost either way.
+  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { durationSec: 5 }]), [1, 1.3]);
 });
 
 test('reused storyboards keep each caption and voice with its clip after shots are removed or reordered', async t => {
   // Reuse detaches a shot whose panel and clip are both gone.
-  // E22 has a 1.5 second voice that only fits between the bound voice and the end.
+  // E22 and E25 have a long standalone voice X. It fits beside voice B only in one gap, or before it.
   for (const [id, shots] of [['E15', 'Az B2'], ['E16', 'A1 Bz C3'], ['E18'], ['E19'],
-    ['E20', 'A1 Bz C3'], ['E21'], ['E22']]) {
-    const { server, project, canvas, media } = await fixture(t, true, id === 'E22' ? 'X' : undefined);
+    ['E20', 'A1 Bz C3'], ['E21'], ['E22'],
+    ['E23', 'A- Bz'], ['E24', 'Az B-'], ['E25']]) {
+    const { server, project, canvas, media } = await fixture(t, true, { E22: 1.5, E25: 2.4 }[id as string]);
     const { store, templateStore } = server;
     const row = stitchCases.find(r => r.id === id)!;
     const { doc } = stitchCase({ ...row, shots: shots ?? row.shots }, canvas, media);

@@ -18,12 +18,12 @@ export function cloneCanvasGraph(source: CanvasGraph) {
   });
 
   remapClonedShotBindings(nodes, idMap);
-  // A script that just lost every visual has nothing left to give the editor it fed. Keeping that
+  // A script whose shots all just lost their visuals has nothing left to give the editor it fed. Keeping that
   // edge would caption replacement clips by position, as a new edge does on purpose.
   const emptied = new Set(source.nodes.filter(({ id, data }) => {
     const shots = nodes.find(node => node.id === idMap.get(id))?.data.scriptShots ?? [];
-    return shots.some((shot, i) => shot.visualBindingDetached && !data.scriptShots![i].visualBindingDetached) &&
-      !shots.some(shot => shot.imageNodeId || shot.videoNodeId);
+    return shots.every(shot => shot.visualBindingDetached) &&
+      shots.some((_, i) => !data.scriptShots![i].visualBindingDetached);
   }).map(node => node.id));
   const editors = new Set(source.nodes.filter(node => node.type === 'editor').map(node => node.id));
   const edges = source.edges.filter(edge => !(emptied.has(edge.source) && editors.has(edge.target)));
