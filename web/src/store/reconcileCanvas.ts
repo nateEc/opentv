@@ -1,4 +1,5 @@
 import { normalizeGroups } from '../../../shared/canvas-groups.ts';
+import { carryGridSplit, gridSplitRecovery } from './gridSplitRecovery';
 import { groupOwners, historyEdit, recoveryFields } from './canvasHistory';
 import type { canvasUpdate } from './canvasBase';
 import type { UnconfirmedWrite } from './writeCanvas';
@@ -194,7 +195,10 @@ export function rebasePending(context: RebaseContext, saved: CanvasDocument, sen
   const visible = visibleAfterRebase(context, current, next, saved);
   originals.set(next, saved);
   unacknowledged.delete(key);
-  if (current !== sent) rebase(current, next);
+  if (current !== sent) {
+    carryGridSplit(current, next);
+    rebase(current, next);
+  }
   set(state => context.canvasUpdate(state, key, visible));
 }
 
@@ -233,14 +237,16 @@ export async function rebaseConflict(
   const keepHistory = !useDisk && (sameRevision || Boolean(committed));
   const visible = visibleAfterRebase(context, current, merged, latest);
   originals.set(merged, latest);
+  if (!useDisk) carryGridSplit(current, merged);
   const previous = useDisk ? current : latest;
+  const split = !keepHistory && !useDisk ? gridSplitRecovery(current, base, latest, merged, prior.length > 0) : undefined;
   unacknowledged.delete(key);
   set(state => ({
     ...context.canvasUpdate(state, key, visible),
     ...(!keepHistory && {
       // Keep reconciliation lazy in the mounted product, but synchronous for Undo.
       reconcileRecovery: replayHistory,
-      historyPast: { ...state.historyPast, [key]: [{
+      historyPast: { ...state.historyPast, [key]: [split ?? {
         recoveryBase: merged,
         nodes: previous.nodes, edges: previous.edges, ...(previous.groups && { groups: previous.groups }),
         fields: recoveryFields(previous),

@@ -1,19 +1,31 @@
 import { defaultPadding, normalizeGroups } from '../../../shared/canvas-groups.ts';
-import type { CanvasDocument, CanvasGroup } from '@shared/types';
-import type { CanvasHistorySnapshot } from './useAppStore';
+import type { CanvasDocument, CanvasEdge, CanvasGroup, CanvasNode } from '@shared/types';
+import { markGridSplit, restoreGridSplit } from './gridSplitEdit';
+
+export interface CanvasHistorySnapshot {
+  recoveryBase?: Pick<CanvasHistorySnapshot, 'nodes' | 'edges' | 'groups' | 'fields'> | CanvasDocument;
+  gridSplit?: { ids: string[]; action: 'remove' | 'restore' };
+  groups?: CanvasDocument['groups'];
+  groupEdit?: { groups: NonNullable<CanvasDocument['groups']>; moved: Pick<CanvasNode, 'id' | 'position'>[]; copy?: boolean };
+  fields?: Pick<CanvasDocument, 'name' | 'viewport' | 'consistencyLock'>;
+  nodes: CanvasNode[];
+  edges: CanvasEdge[];
+}
 
 export function recoveryFields({ name, viewport, consistencyLock }: Pick<CanvasDocument, 'name' | 'viewport' | 'consistencyLock'>) {
   return { name, viewport, consistencyLock };
 }
 
 export function historyEdit(current: CanvasDocument, snapshot: CanvasHistorySnapshot) {
-  const target = restoreGroupEdit(current, snapshot);
-  const inverse: CanvasHistorySnapshot = structuredClone(snapshot.groupEdit ? groupHistory(current, target, snapshot.groupEdit.copy) : {
+  const split = snapshot.gridSplit && restoreGridSplit(current, snapshot, snapshot.gridSplit);
+  const target = split?.target ?? restoreGroupEdit(current, snapshot);
+  const inverse: CanvasHistorySnapshot = split?.inverse ?? structuredClone(snapshot.groupEdit ? groupHistory(current, target, snapshot.groupEdit.copy) : {
     fields: target.fields && recoveryFields(current),
     nodes: current.nodes, edges: current.edges, groups: current.groups,
   });
   const { nodes, edges, groups = [], fields } = target;
   const edit = { ...current, ...structuredClone({ ...(fields && recoveryFields(fields)), nodes, edges, groups }) };
+  if (snapshot.gridSplit) markGridSplit(edit, snapshot.gridSplit);
   return { edit, inverse };
 }
 

@@ -25,7 +25,7 @@ import { canvasPersistence, matchesSavedCanvas } from './canvasPersistence';
 import type { CanvasDraft, DraftKey } from './canvasDrafts';
 import { watchCanvasCache, withoutCanvases } from './canvasCache';
 import { canvasUpdate, nodeSelectionChange, rememberCanvasBase } from './canvasBase';
-import { groupHistory, historyEdit, remainingHistory } from './canvasHistory';
+import { groupHistory, historyEdit, remainingHistory, type CanvasHistorySnapshot } from './canvasHistory';
 import type { replayHistory } from './reconcileCanvas';
 import { canvasSaves as standaloneSaves, createCanvasSaves } from './canvasSaves';
 import {
@@ -192,14 +192,7 @@ export function normalizeSettingsSection(section?: string): SettingsSection {
   }
 }
 
-export interface CanvasHistorySnapshot {
-  recoveryBase?: Pick<CanvasHistorySnapshot, 'nodes' | 'edges' | 'groups' | 'fields'> | CanvasDocument;
-  groups?: CanvasDocument['groups'];
-  groupEdit?: { groups: NonNullable<CanvasDocument['groups']>; moved: Pick<CanvasNode, 'id' | 'position'>[]; copy?: boolean };
-  fields?: Pick<CanvasDocument, 'name' | 'viewport' | 'consistencyLock'>;
-  nodes: CanvasNode[];
-  edges: CanvasEdge[];
-}
+export type { CanvasHistorySnapshot } from './canvasHistory';
 
 export function agentDraftKey(projectId?: string | null, canvasId?: string, sessionId?: string) {
   return JSON.stringify([projectId, canvasId, sessionId]);
