@@ -139,32 +139,72 @@ for (const [width, height] of [[710, 460], [740, 480], [800, 500], [980, 640]] a
   });
 }
 
-test('scrolling folds the dock, but not while somebody types in it', async t => {
-  const context = await openCanvas(t, 910, 610, 'image', '16:9');
+for (const type of ['image', 'video', 'audio', 'text'] as const) {
+  test(`scrolling folds the ${type} dock, but not while somebody types in it`, async t => {
+    const context = await openCanvas(t, 910, 610, type, type === 'image' || type === 'video' ? '16:9' : undefined);
+    if (!context) return;
+    const { page, viewport, expectOverlays } = context;
+    await panCardTo(context, 210); // centered, so the dock has no room beside the card
+    await openDock(context);
+    await settle(context);
+    const stage = await page.$eval('.otv-flow-wrap', el => el.getBoundingClientRect().toJSON());
+    const scroll = async () => {
+      await page.mouse.move(stage.left + 10, stage.top + 48);
+      const top = await page.$eval('.react-flow__node.selected', el => el.getBoundingClientRect().top);
+      await page.mouse.wheel({ deltaX: 0.5, deltaY: top - stage.top - 210 });
+    };
+    // A small pan first: it must not count any more once somebody types.
+    await page.mouse.move(stage.left + 10, stage.top + 48);
+    await page.mouse.down({ button: 'middle' });
+    await page.mouse.move(stage.left + 10, stage.top + 30, { steps: 3 });
+    await page.mouse.up({ button: 'middle' });
+    await expectOverlays(false);
+    await page.click('.otv-dock-prompt-input');
+    await page.keyboard.type('QA');
+    const prompt = () => page.$eval('.otv-dock-prompt-input', el => (el as HTMLElement).dataset.promptValue ?? '');
+    await page.waitForFunction(() => document.querySelector<HTMLElement>('.otv-dock-prompt-input')?.dataset.promptValue?.includes('QA'));
+    const typed = await prompt();
+    await scroll();
+    await pause();
+    await expectOverlays(false);
+    await page.keyboard.press('Backspace');
+    await page.waitForFunction(length => document.querySelector<HTMLElement>('.otv-dock-prompt-input')?.dataset.promptValue?.length === length,
+      {}, typed.length - 1);
+    assert.equal(await prompt(), typed.replace('QA', 'Q'));
+    assert.ok(await page.$('.react-flow__node.selected'));
+
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await settle(context);
+    await scroll();
+    await expectOverlays(false, true);
+    const moved = await viewport();
+    await pause();
+    assert.equal(await viewport(), moved);
+    await openDock(context);
+  });
+}
+
+test('dragging a card that was not selected keeps the canvas in place', async t => {
+  const context = await openCanvas(t, 800, 600, 'text');
   if (!context) return;
   const { page, viewport, expectOverlays } = context;
   await panCardTo(context, 210);
   await openDock(context);
   await settle(context);
   const stage = await page.$eval('.otv-flow-wrap', el => el.getBoundingClientRect().toJSON());
-  const scroll = async () => {
-    await page.mouse.move(stage.left + 10, stage.top + 48);
-    const top = await page.$eval('.react-flow__node.selected', el => el.getBoundingClientRect().top);
-    await page.mouse.wheel({ deltaX: 0.5, deltaY: top - stage.top - 210 });
-  };
-  await page.click('.otv-dock-prompt-input');
-  await scroll();
-  await pause();
-  await expectOverlays(false);
-  await page.keyboard.type('!');
-  await page.waitForFunction(() => document.querySelector<HTMLElement>('.otv-dock-prompt-input')?.dataset.promptValue?.includes('!'));
-  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
-  await scroll();
+  await page.mouse.click(stage.left + 10, stage.top + 48);
+  await page.waitForSelector('.otv-param-dock-wrap', { hidden: true });
+  const card = await page.$eval('.react-flow__node', el => el.getBoundingClientRect().toJSON());
+  const initial = await viewport();
+  await page.mouse.move(card.left + 40, card.top + 18);
+  await page.mouse.down();
+  await page.mouse.move(card.left + 40, stage.top + 260, { steps: 12 });
+  await pause(); // still holding the card
+  assert.equal(await viewport(), initial);
+  await page.mouse.up();
   await expectOverlays(false, true);
-  const moved = await viewport();
   await pause();
-  assert.equal(await viewport(), moved);
-  await openDock(context);
+  assert.equal(await viewport(), initial);
 });
 
 test('a card dropped near the edge stays there, and losing the pointer restores its actions', async t => {

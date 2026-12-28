@@ -33,7 +33,7 @@ export function useCanvasPointer(stageRef: React.RefObject<HTMLDivElement | null
   }, [stageRef]);
 }
 
-// True from the moment somebody pans or drags on the stage until they click the selected card.
+// True from the moment somebody pans or drags on the stage until they click the selected card or use its dock.
 function useMovedByHand(stageRef: React.RefObject<HTMLDivElement | null>) {
   const [moved, setMoved] = useState(false);
   useEffect(() => {
@@ -42,16 +42,12 @@ function useMovedByHand(stageRef: React.RefObject<HTMLDivElement | null>) {
     const controller = new AbortController();
     const options = { signal: controller.signal, capture: true, passive: true };
     const inDock = (target: EventTarget | null) => target instanceof Element && !!target.closest('.otv-param-dock-wrap');
-    let held = false;
-    stage.addEventListener('pointerdown', event => { held = !inDock(event.target); }, options);
-    // A drag that starts near the edge soon leaves the stage.
-    window.addEventListener('pointermove', event => {
-      if (held && event.buttons) setMoved(true);
-    }, options);
-    // The wheel can move the canvas while somebody types in the dock.
-    stage.addEventListener('wheel', event => {
-      if (!inDock(event.target) && !inDock(document.activeElement)) setMoved(true);
-    }, options);
+    // Folding would take the focus from the editor, and the next Backspace would delete the card.
+    const move = () => { if (!inDock(document.activeElement)) setMoved(true); };
+    stage.addEventListener('focusin', event => { if (inDock(event.target)) setMoved(false); }, options);
+    // On the window, because a drag that starts near the edge soon leaves the stage.
+    window.addEventListener('pointermove', () => { if (stage.hasAttribute('data-pointer-held')) move(); }, options);
+    stage.addEventListener('wheel', event => { if (!inDock(event.target)) move(); }, options);
     stage.addEventListener('click', event => {
       const target = event.target as Element;
       if (target.closest('.react-flow__node.selected') && !target.closest('button')) setMoved(false);
