@@ -17,7 +17,7 @@ import { stitchCase, stitchCases } from './helpers/stitch-cases.ts';
 const exec = promisify(execFile);
 const tones = 'ABCXY';
 
-async function fixture(t: TestContext, render = false) {
+async function fixture(t: TestContext, render = false, longVoice?: string) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'stitch-rules-'));
   const server = await createServer({ projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
     templatesPath: path.join(root, 'templates.json'), enableWatcher: false });
@@ -33,15 +33,15 @@ async function fixture(t: TestContext, render = false) {
     const kind = tones.includes(key) ? 'audio' : /\d/.test(key) ? 'video' : 'image';
     const name = key + { audio: '.wav', video: '.mp4', image: '.png' }[kind];
     const relativePath = 'assets/' + { audio: 'audio', video: 'videos', image: 'images' }[kind] + '/' + name;
-    const buffer = kind === 'audio' ? tone(key) : kind === 'image' ? image : video;
+    const buffer = kind === 'audio' ? tone(key, key === longVoice ? 1.5 : 0.32) : kind === 'image' ? image : video;
     await writeFile(path.join(project.rootDir, relativePath), buffer);
     media[key] = { id: key, kind, relativePath, name, createdAt: '', durationSec: kind === 'audio' ? 0.32 : 1 };
   }
   return { server, project, canvas, media, video, image };
 }
 
-function tone(key: string) {
-  const wav = makeValidWav(0.32);
+function tone(key: string, seconds = 0.32) {
+  const wav = makeValidWav(seconds);
   const hz = 400 + 200 * tones.indexOf(key);
   for (let i = 0; i < (wav.length - 44) / 2; i++) wav.writeInt16LE(Math.round(4096 * Math.sin(i * hz * Math.PI / 4000)), 44 + 2 * i);
   return wav;
@@ -192,7 +192,7 @@ test('shared and template bundles keep shot links, captions and voices in anothe
 
 test('voices without a clip fill free cuts and never delay a voice tied to one', () => {
   const cuts = [0, 1, 2, 3];
-  const plan = (voices: Array<{ durationSec: number; clipIndex?: number }>) => [...scheduleVoices(voices, cuts).entries()]
+  const plan = (voices: Array<{ durationSec: number; clipIndex?: number }>) => [...scheduleVoices(voices, cuts, 4).entries()]
     .sort(([a], [b]) => voices.indexOf(a) - voices.indexOf(b)).map(([, start]) => start);
   const short = { durationSec: 0.3 };
   assert.deepEqual(plan([{ ...short }, { ...short }, { ...short }]), [0, 1, 2]);
@@ -201,13 +201,18 @@ test('voices without a clip fill free cuts and never delay a voice tied to one',
   assert.deepEqual(plan([{ durationSec: 1.5 }, { ...short, clipIndex: 1 }]), [2, 1]);
   assert.deepEqual(plan([{ ...short, clipIndex: 2 }, { durationSec: 1.5, clipIndex: 1 }]), [2.5, 1]);
   assert.deepEqual(plan([...cuts.map(clipIndex => ({ ...short, clipIndex })), { ...short }]), [0, 1, 2, 3, 0.5]);
+  // A cut near the end must not cost a recording that fits an earlier gap.
+  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short }, { durationSec: 2.5 }]), [1, 0, 1.5]);
+  assert.deepEqual(plan([{ ...short, clipIndex: 2 }, { durationSec: 1.4 }, { durationSec: 1.4 }, { durationSec: 0.4 }]),
+    [2, 0, 2.5, 1.4]);
 });
 
 test('reused storyboards keep each caption and voice with its clip after shots are removed or reordered', async t => {
   // Reuse detaches a shot whose panel and clip are both gone.
+  // E22 has a 1.5 second voice that only fits between the bound voice and the end.
   for (const [id, shots] of [['E15', 'Az B2'], ['E16', 'A1 Bz C3'], ['E18'], ['E19'],
-    ['E20', 'A1 Bz C3'], ['E21']]) {
-    const { server, project, canvas, media } = await fixture(t, true);
+    ['E20', 'A1 Bz C3'], ['E21'], ['E22']]) {
+    const { server, project, canvas, media } = await fixture(t, true, id === 'E22' ? 'X' : undefined);
     const { store, templateStore } = server;
     const row = stitchCases.find(r => r.id === id)!;
     const { doc } = stitchCase({ ...row, shots: shots ?? row.shots }, canvas, media);
@@ -223,6 +228,33 @@ test('reused storyboards keep each caption and voice with its clip after shots a
       const actual = await renderCase(server, copy, { nodeId, generateSrt: true }, target.rootDir, row.clips);
       assert.deepEqual(actual, { sub: row.sub, voice: row.voice }, id + (target === imported ? ' ZIP' : ' template'));
     }
+  }
+});
+
+test('a reused script that lost every visual captions replacement clips only after it is reconnected', async t => {
+  const { server, project, canvas, media } = await fixture(t);
+  const { store, templateStore, executor } = server;
+  const row = stitchCases.find(r => r.id === 'E17')!;
+  const { doc } = stitchCase({ ...row, shots: 'Az Bz' }, canvas, media);
+  await store.updateCanvas(project.id, canvas.id, { nodes: doc.nodes, edges: doc.edges });
+  const { buffer } = await exportProjectZip(store, project.id);
+  const reuse = async (graph: Pick<CanvasDocument, 'nodes' | 'edges'>) => {
+    const saved = await templateStore.saveTemplate({ name: 'Copy', nodes: graph.nodes, edges: graph.edges });
+    return (await templateStore.instantiateCanvas(store, project.id, saved.id)).canvas;
+  };
+  const captions = async (copy: CanvasDocument) => {
+    const owner = await store.getProject(copy.projectId);
+    const { shots } = await executor.resolveEditorStitchInputs(owner, copy, copy.nodes.find(n => n.type === 'editor')!.id);
+    return shots.map(shot => shot.dialogue);
+  };
+  const copy = await reuse(doc);
+  for (const each of [copy, await reuse(copy), await importCanvasFromZip(store, project.id, buffer)]) {
+    assert.deepEqual(await captions(each), []);
+    const id = (type: string) => each.nodes.find(n => n.type === type)!.id;
+    each.edges.push({ id: 'again', source: id('script'), target: id('editor') });
+    assert.deepEqual(await captions(each), ['A', 'B']);
+    // The new edge is deliberate, so another reuse keeps it.
+    assert.deepEqual(await captions(await reuse(each)), ['A', 'B']);
   }
 });
 

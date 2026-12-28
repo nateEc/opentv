@@ -996,7 +996,7 @@ export async function alignSequentialAudioTracks(
     const durationSec = await probeMedia(track.path, signal).then(p => p.durationSec > 0 ? p.durationSec : 3, () => 3);
     voices.push({ track, durationSec, clipIndex: track.clipIndex });
   }
-  const starts = scheduleVoices(voices, clipStartTimes);
+  const starts = scheduleVoices(voices, clipStartTimes, cursor);
   let nextVoiceoverSec = 0;
   let sfxIdx = 0;
   const aligned: StitchAudioInput[] = [];

@@ -84,33 +84,47 @@ function matchPanels(
 interface Voice { durationSec: number; clipIndex?: number }
 
 // Voices never overlap. Those tied to a clip claim their cut first, in cut order.
-// The rest keep their own order and take the next cut with room, or else the first gap.
-export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[]): Map<T, number> {
-  const starts = new Map<T, number>();
-  const busy: Array<{ start: number; end: number }> = [];
-  function place(voice: T, start: number) {
-    const end = start + Math.max(0.5, voice.durationSec);
-    starts.set(voice, start);
-    busy.push({ start, end });
-    return end;
-  }
+// The rest keep their own order and take the next cut with room. When that would run
+// past the end of the video, they fill the earliest gaps, longest first if order cannot fit.
+export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], videoEnd: number): Map<T, number> {
+  const reserved = (voice: T) => Math.max(0.5, voice.durationSec);
   const cutOf = (voice: T) => voice.clipIndex === undefined ? undefined : cuts[voice.clipIndex];
-  let cursor = 0;
-  for (const voice of voices.filter(v => cutOf(v) !== undefined).sort((a, b) => a.clipIndex! - b.clipIndex!)) {
-    cursor = place(voice, Math.max(cursor, cutOf(voice)!));
+  const bound = voices.filter(v => cutOf(v) !== undefined).sort((a, b) => a.clipIndex! - b.clipIndex!);
+  const free = voices.filter(v => cutOf(v) === undefined);
+  const claimed = new Map<T, number>();
+  let boundEnd = 0;
+  for (const voice of bound) {
+    const start = Math.max(boundEnd, cutOf(voice)!);
+    claimed.set(voice, start);
+    boundEnd = start + reserved(voice);
   }
-  cursor = 0;
-  let nextCut = 0;
-  for (const voice of voices.filter(v => cutOf(v) === undefined)) {
-    const length = Math.max(0.5, voice.durationSec);
-    const options = [...cuts.slice(nextCut), ...busy.map(b => b.end).sort((a, b) => a - b), cursor]
-      .map(start => Math.max(cursor, start));
-    const chosen = options.findIndex(start => busy.every(b => start + length <= b.start || start >= b.end));
-    if (nextCut + chosen < cuts.length) nextCut += chosen + 1;
-    else nextCut = cuts.length;
-    cursor = place(voice, options[chosen]);
+
+  function plan(order: T[], slots: number[], sequential: boolean) {
+    const starts = new Map(claimed);
+    const busy = bound.map(voice => ({ start: claimed.get(voice)!, end: claimed.get(voice)! + reserved(voice) }));
+    let cursor = 0;
+    let nextSlot = 0;
+    let lost = 0;
+    for (const voice of order) {
+      const length = slots.length ? reserved(voice) : voice.durationSec;
+      const options = [...slots.slice(nextSlot), ...[cursor, ...busy.map(b => b.end)].sort((a, b) => a - b)]
+        .map(start => Math.max(cursor, start));
+      const chosen = options.findIndex(start => busy.every(b => start + length <= b.start || start >= b.end));
+      nextSlot = Math.min(slots.length, nextSlot + chosen + 1);
+      const start = options[chosen];
+      starts.set(voice, start);
+      busy.push({ start, end: start + length });
+      if (sequential) cursor = start + length;
+      lost += Math.min(voice.durationSec, Math.max(0, start + voice.durationSec - videoEnd));
+    }
+    return { starts, lost };
   }
-  return starts;
+
+  const best = plan(free, cuts, true);
+  // Without a voice tied to a clip there is nothing to work around.
+  if (!bound.length || !best.lost) return best.starts;
+  const longestFirst = [...free].sort((a, b) => b.durationSec - a.durationSec);
+  return [best, plan(free, [], true), plan(longestFirst, [], false)].reduce((a, b) => b.lost < a.lost ? b : a).starts;
 }
 
 function planShotAudio(
