@@ -2854,7 +2854,7 @@ export class ProviderService {
     if (provider.kind === 'imagineart') return generateImagineArtImage(provider, model, req, saveOutputIfRequested);
 
     if (local) {
-      const res = await generateLocalImage(local);
+      const res = await generateLocalImage({ ...local, saveToPath: req.saveToPath });
       return saveLocalMedia({
         imageEdited: Boolean(local.referenceImages?.length),
         modelId: model.id,

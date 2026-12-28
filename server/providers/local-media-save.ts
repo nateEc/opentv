@@ -292,13 +292,22 @@ async function publish(outputs: Destination[]) {
   }
 }
 
-export async function saveLocalMedia(result: MediaGenerationResult, target?: string, cleanup?: () => Promise<void>) {
-  if (!target || !result.outputs.length) return result;
+function outputPath(target: string, index: number) {
   const ext = path.extname(target);
   const stem = ext ? target.slice(0, -ext.length) : target;
-  const outputs = result.outputs.map((output, i) => ({
-    ...output, savedPath: i === 0 ? target : `${stem}-${i + 1}${ext}`,
-  }));
+  return index === 0 ? target : `${stem}-${index + 1}${ext}`;
+}
+
+/** Files are numbered by position. If an earlier batch had more pictures, a movie left out of this one took a picture's place. */
+export async function assertNoSavedOutput(target: string | undefined, index: number) {
+  if (target && await existing(outputPath(target, index))) {
+    throw Object.assign(new Error('Local generation returned fewer images than are already saved'), { code: 'LOCAL_OUTPUT_INVALID' });
+  }
+}
+
+export async function saveLocalMedia(result: MediaGenerationResult, target?: string, cleanup?: () => Promise<void>) {
+  if (!target || !result.outputs.length) return result;
+  const outputs = result.outputs.map((output, i) => ({ ...output, savedPath: outputPath(target, i) }));
   async function write() {
     const first = outputs[0].savedPath;
     filename(first);

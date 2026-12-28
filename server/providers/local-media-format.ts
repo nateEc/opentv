@@ -1,7 +1,6 @@
-import path from 'node:path';
-import { resolveMediaBinaries } from '../media/ffmpeg.ts';
+import { remakeFormats, resolveMediaBinaries } from '../media/ffmpeg.ts';
 import { withMediaBuffer } from '../media/media-buffer.ts';
-import { validateMediaFile } from '../media/validate-media.ts';
+import { runFfprobe, validateMediaFile } from '../media/validate-media.ts';
 
 const mediaExtensions = new Set(('3g2 3gp aac ac3 aif aiff amr ape asf au avi caf dts eac3 f4v flac flv h264 h265 hevc ivf m2ts m2v m4a m4b m4v ' +
   'mid midi mka mkv mov mp2 mp3 mp4 mpa mpeg mpg mts mxf oga ogg ogv opus rm rmvb tak tta ts vob w64 wav webm wma wmv wv y4m')
@@ -35,23 +34,47 @@ export function isMediaContent(buffer: Buffer) {
     /[\x00-\x08\x0b\x0e-\x1f\x7f\ufffd]/.test(buffer.toString('utf8', 0, size * 4)));
 }
 
-interface OutputFile { filename: string; format?: unknown }
-
-// The letters of a numbered name: the same for frame_00001.png and frame-00002_.gif.
-function frameSeries({ filename }: OutputFile) {
-  const { name } = path.parse(filename);
-  return /\p{N}/u.test(name) ? name.replace(/\P{L}+/gu, '').toLowerCase() : undefined;
-}
-
-/** Image workflows can add a movie named .gif. It holds the place of a picture if a label or its number says so. */
-export async function isExtraMovie(item: OutputFile, batch: readonly OutputFile[], type: string, buffer: Buffer, signal?: AbortSignal) {
-  if (!/\.gif$/i.test(item.filename) || !isMediaContent(buffer) || [type, item.format].some(label => /^\s*image\/|gif/i.test(String(label)))) return false;
-  const series = frameSeries(item);
-  if (series !== undefined && batch.some(other => other !== item && frameSeries(other) === series)) return false;
+/** Image workflows can add a movie named .gif. A label that says picture or GIF means that it replaces one. */
+export async function isExtraMovie(
+  { filename, format }: { filename: string; format?: unknown }, type: string, buffer: Buffer, signal?: AbortSignal,
+) {
+  if (!/\.gif$/i.test(filename) || !isMediaContent(buffer) ||
+      [type, format].some(label => /^\s*image\/|gif/i.test(String(label)))) return false;
   const binaries = await resolveMediaBinaries();
   // Only a movie that can be decoded to its end is sure not to be a failed picture. Without FFprobe a missing decoder passes.
   return !!binaries.ffmpeg && !!binaries.ffprobe && (await withMediaBuffer(buffer, 'video', file =>
     validateMediaFile(file, 'video', { signal, binaries, selfContained: true }))).ok;
+}
+
+// A MIME type is a hint, not proof. ASF and Matroska can both start with
+// an audio stream and still contain a video track.
+const probeFormats = remakeFormats.audio + ',avi,asf,aiff,caf,ac3,eac3,amr,ape,au,dts,w64,wv,tta';
+export async function probeOutputKind(buffer: Buffer, signal?: AbortSignal) {
+  // Avoid a temporary file and a process for silent MP4s. A handler box
+  // carries its track type after the flags and component type. Any possible
+  // sound track still needs FFprobe to distinguish video from cover art.
+  if (buffer.toString('latin1', 4, 8) === 'ftyp') {
+    if (buffer.readUInt32BE(0) === buffer.length) return; // File type box alone has no tracks.
+    const handler = buffer.indexOf('hdlr');
+    if (handler >= 0 && buffer.toString('latin1', handler + 12, handler + 16) === 'vide' &&
+        !buffer.includes('soun')) return;
+  }
+  const { ffprobe } = await resolveMediaBinaries();
+  if (!ffprobe) return;
+  const probe = await withMediaBuffer(buffer, 'audio', file => runFfprobe(ffprobe, file, buffer, signal, probeFormats));
+  const streams = probe?.streams ?? [];
+  // A cover image is reported as a video stream, even for an audio-only file.
+  const video = streams.find(stream => stream.codec_type === 'video' && stream.disposition?.attached_pic !== 1);
+  if (!video) {
+    if (streams.some(stream => stream.codec_type === 'audio' && stream.codec_name && stream.codec_name !== 'none')) return 'audio';
+    return;
+  }
+  // A generic /view header can hide an audio-first movie. Reuse this probe
+  // to identify the container rather than dropping the movie with the sidecars.
+  if (!video.codec_name || video.codec_name === 'none') return;
+  const formats = probe?.format?.format_name?.split(',');
+  if (formats?.includes('matroska')) return 'video/x-matroska';
+  if (formats?.includes('avi')) return 'video/x-msvideo';
 }
 
 const tensorSidecars = new Set(['.pt', '.pth', '.ckpt', '.pkl']);

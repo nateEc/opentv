@@ -493,6 +493,7 @@ for (const engine of ['comfyui', 'freevideo']) {
     'a movie labelled video/gif in the history': ['middle.gif', VALID_MP4_BUFFER, 'video/mp4', 'video/gif'],
     'a movie labelled as a GIF in the history': ['middle.gif', VALID_MP4_BUFFER, 'video/mp4', 'image/gif'],
     'a movie labelled as a GIF by the server': ['middle.gif', VALID_MP4_BUFFER, 'image/gif', undefined],
+    'a complete movie under the same label': ['middle.GIF', VALID_MP4_BUFFER, 'video/mp4', 'video/h264-mp4'],
     'a movie without pictures': ['middle.gif', zeroedMovie, 'video/mp4', 'video/h264-mp4'],
   } satisfies Record<string, [string, Buffer, string, string | undefined]>)) {
     it(`${engine} keeps all saved files when ${name} replaces the middle one`, async t => {
@@ -514,8 +515,8 @@ for (const engine of ['comfyui', 'freevideo']) {
 it('saves both pictures when an extra movie shares its name with a sidecar', async t => {
   const frames = [makeValidPng(1), makeValidPng(2)];
   const result = await generateLocalImage(await workflow(t, [
-    ['first.png', frames[0], 'image/png'], ['clip.gif', VALID_MP4_BUFFER, 'video/mp4', 200, 'output', 'video/h264-mp4'],
-    ['clip.json', Buffer.from('{}'), 'application/json'], ['last.png', frames[1], 'image/png'],
+    ['first.png', frames[0], 'image/png'], ['clip_001.gif', VALID_MP4_BUFFER, 'video/mp4', 200, 'output', 'video/h264-mp4'],
+    ['clip_001.json', Buffer.from('{}'), 'application/json'], ['last.png', frames[1], 'image/png'],
   ]));
   assert.deepEqual(result.outputs.map(output => output.buffer), frames);
 });
