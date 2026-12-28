@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { canvasSources, matchStitchAssets, resolveStitchShots, scheduleVoices, stitchSources } from '../shared/stitch-sources.ts';
 import type { AssetRef, CanvasDocument } from '../shared/types.ts';
 import { ffmpegMedia, type StitchAudioInput } from '../server/media/ffmpeg.ts';
+import { cloneCanvasGraph } from '../server/projects/clone-canvas-graph.ts';
 import { exportProjectZip, importCanvasFromZip } from '../server/projects/archive.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { createServer } from './fixtures/server.ts';
@@ -52,35 +53,40 @@ test('shot assignments across canvas, storyboard, export dialog and connected ed
   // Inspect editor ownership before the sequential audio clock runs.
   t.mock.method(ffmpegMedia, 'alignSequentialAudioTracks', async (_clips: unknown, tracks: StitchAudioInput[]) => tracks);
   for (const row of stitchCases) {
-    const { doc, body } = stitchCase(row, canvas, media);
-    const plan = stitchSources(doc, body);
-    assert.equal(plan.blocked, false, row.id);
-    let captions: Array<string | undefined>;
-    let tracks: StitchAudioInput[];
-    if (body.nodeId) {
-      const resolved = await server.executor.resolveEditorStitchInputs(project, doc, body.nodeId);
-      captions = resolved.shots.map(s => s.dialogue);
-      tracks = body.audioPaths?.length === 0 ? [] : resolved.audioTracks;
-    } else {
-      assert.ok(plan.scope === 'canvas' || plan.scope === 'explicit');
-      const result = resolveStitchShots(doc.nodes, plan.paths, doc.edges);
-      captions = body.generateSrt ? result.shots.map(s => s.dialogue) : [];
-      const sources = body.audioPaths
-        ? matchStitchAssets(doc.nodes, body.audioPaths, 'audio', result.omittedAudio)
-        : doc.nodes.filter(n => n.type === 'audio')
-          .flatMap(node => (node.data.outputAssets ?? []).map(asset => ({ node, asset, path: asset.relativePath })));
-      tracks = sources.flatMap(entry => {
-        const { omitted, clipIndex } = result.audioTrack(entry.node, entry.asset);
-        return omitted && !body.audioPaths ? [] : [{ path: entry.path, clipIndex }];
-      });
+    const source = stitchCase(row, canvas, media);
+    const copy = { ...source.doc, ...cloneCanvasGraph(source.doc) };
+    // Reused canvases, and copies of those copies, must export exactly like their source.
+    for (const doc of [source.doc, copy, { ...copy, ...cloneCanvasGraph(copy) }]) {
+      const body = { ...source.body, nodeId: source.body.nodeId && doc.nodes.find(n => n.data.label === source.body.nodeId)!.id };
+      const plan = stitchSources(doc, body);
+      assert.equal(plan.blocked, false, row.id);
+      let captions: Array<string | undefined>;
+      let tracks: StitchAudioInput[];
+      if (body.nodeId) {
+        const resolved = await server.executor.resolveEditorStitchInputs(project, doc, body.nodeId);
+        captions = resolved.shots.map(s => s.dialogue);
+        tracks = body.audioPaths?.length === 0 ? [] : resolved.audioTracks;
+      } else {
+        assert.ok(plan.scope === 'canvas' || plan.scope === 'explicit');
+        const result = resolveStitchShots(doc.nodes, plan.paths, doc.edges);
+        captions = body.generateSrt ? result.shots.map(s => s.dialogue) : [];
+        const sources = body.audioPaths
+          ? matchStitchAssets(doc.nodes, body.audioPaths, 'audio', result.omittedAudio)
+          : doc.nodes.filter(n => n.type === 'audio')
+            .flatMap(node => (node.data.outputAssets ?? []).map(asset => ({ node, asset, path: asset.relativePath })));
+        tracks = sources.flatMap(entry => {
+          const { omitted, clipIndex } = result.audioTrack(entry.node, entry.asset);
+          return omitted && !body.audioPaths ? [] : [{ path: entry.path, clipIndex }];
+        });
+      }
+      assert.equal([...row.clips].map((_, i) => captions[i] || '-').join('/'), row.sub, row.id + ' captions');
+      // A1 means file A at cut 1, A alone means an unindexed track. Sequential overflow,
+      // music and sound effects need an explicit assignment distinct from the audible result.
+      const expected = row.tracks?.split(' ') ?? row.voice.split('/').flatMap((v, i) => v === '-' ? [] : [v + (i + 1)]);
+      const actual = tracks.map(track => path.parse(track.path).name +
+        (track.clipIndex === undefined ? '' : String(track.clipIndex + 1)));
+      assert.deepEqual(actual.sort(), expected.sort(), row.id + ' audio');
     }
-    assert.equal([...row.clips].map((_, i) => captions[i] || '-').join('/'), row.sub, row.id + ' captions');
-    // A1 means file A at cut 1, A alone means an unindexed track. Sequential overflow,
-    // music and sound effects need an explicit assignment distinct from the audible result.
-    const expected = row.tracks?.split(' ') ?? row.voice.split('/').flatMap((v, i) => v === '-' ? [] : [v + (i + 1)]);
-    const actual = tracks.map(track => path.parse(track.path).name +
-      (track.clipIndex === undefined ? '' : String(track.clipIndex + 1)));
-    assert.deepEqual(actual.sort(), expected.sort(), row.id + ' audio');
   }
 });
 
@@ -210,16 +216,13 @@ test('voices without a clip work around tied voices unless that would cut a reco
   assert.deepEqual(plan([{ durationSec: 1.5, clipIndex: 3 }, { ...short }]), [3, 0]);
 });
 
-test('reused storyboards keep each caption and voice with its clip after shots are removed or reordered', async t => {
-  // Reuse detaches a shot whose panel and clip are both gone.
+test('rendered template and ZIP copies keep captions and voices after shots are removed or reordered', async t => {
   // E22 and E25 have a long standalone voice X. It fits beside voice B only in one gap, or before it.
-  for (const [id, shots] of [['E15', 'Az B2'], ['E16', 'A1 Bz C3'], ['E18'], ['E19'],
-    ['E20', 'A1 Bz C3'], ['E21'], ['E22'],
-    ['E23', 'A- Bz'], ['E24', 'Az B-'], ['E25'], ['E26'], ['E27'], ['E28']]) {
-    const { server, project, canvas, media } = await fixture(t, true, { E22: 1.5, E25: 2.4 }[id as string]);
+  for (const id of ['D2', 'D3', 'E15', 'E16', 'E18', 'E19', 'E20', 'E21', 'E22', 'E23', 'E24', 'E25', 'E26', 'E27']) {
+    const { server, project, canvas, media } = await fixture(t, true, { E22: 1.5, E25: 2.4 }[id]);
     const { store, templateStore } = server;
     const row = stitchCases.find(r => r.id === id)!;
-    const { doc } = stitchCase({ ...row, shots: shots ?? row.shots }, canvas, media);
+    const { doc, body } = stitchCase(row, canvas, media);
     await store.updateCanvas(project.id, canvas.id, { nodes: doc.nodes, edges: doc.edges });
     const { buffer } = await exportProjectZip(store, project.id);
     const saved = await templateStore.saveTemplate({ name: id, nodes: doc.nodes, edges: doc.edges });
@@ -228,8 +231,8 @@ test('reused storyboards keep each caption and voice with its clip after shots a
       [project, (await templateStore.instantiateCanvas(store, project.id, saved.id)).canvas],
       [imported, await importCanvasFromZip(store, imported.id, buffer)],
     ] as const) {
-      const nodeId = copy.nodes.find(n => n.type === 'editor')!.id;
-      const actual = await renderCase(server, copy, { nodeId, generateSrt: true }, target.rootDir, row.clips);
+      const nodeId = copy.nodes.find(n => n.type === 'editor')?.id;
+      const actual = await renderCase(server, copy, { ...body, nodeId, generateSrt: true }, target.rootDir, row.clips);
       assert.deepEqual(actual, { sub: row.sub, voice: row.voice }, id + (target === imported ? ' ZIP' : ' template'));
     }
   }
@@ -269,12 +272,10 @@ test('a template project remaps surviving shot links without reassigning a remov
   const [first, missing, unbound] = nodes.find(n => n.type === 'script')!.data.scriptShots!;
   assert.equal(first.imageNodeId, nodes.find(n => n.type === 'image')!.id);
   assert.equal(first.audioNodeId, nodes.find(n => n.type === 'audio')!.id);
-  assert.equal(first.videoNodeId, undefined);
+  assert.equal(first.videoNodeId, 'deletedA');
   assert.equal(first.visualBindingDetached, undefined);
-  assert.equal(missing.imageNodeId, undefined);
-  assert.equal(missing.videoNodeId, undefined);
-  assert.equal(missing.audioNodeId, undefined);
-  assert.equal(missing.visualBindingDetached, true);
+  // Missing nodes keep their IDs, so the shot is still known to have lost its visuals.
+  assert.deepEqual([missing.imageNodeId, missing.videoNodeId, missing.visualBindingDetached], ['pB', 'deletedB', undefined]);
   assert.equal(unbound.visualBindingDetached, undefined);
   assert.deepEqual(copy.template.nodes.find(n => n.type === 'script')!.data.scriptShots,
     doc.nodes.find(n => n.type === 'script')!.data.scriptShots);

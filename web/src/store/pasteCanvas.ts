@@ -1,4 +1,3 @@
-import { remapClonedShotBindings } from '@shared/canvas-graph';
 import { groupPasteOffset, placeMemberCopy, type GroupPlacement, type Measurements } from '@shared/group-placement';
 import { remapGroups, type CanvasGraph } from '@shared/canvas-groups';
 import type { CanvasDocument, CanvasEdge } from '@shared/types';
@@ -27,7 +26,15 @@ export function pasteCanvas(
     return node;
   });
 
-  remapClonedShotBindings(pastedNodes, idMap);
+  for (const { data } of pastedNodes) {
+    for (const shot of data.scriptShots ?? []) {
+      const hadVisual = shot.imageNodeId || shot.videoNodeId;
+      if (shot.imageNodeId) shot.imageNodeId = idMap.get(shot.imageNodeId);
+      if (shot.videoNodeId) shot.videoNodeId = idMap.get(shot.videoNodeId);
+      if (hadVisual && !shot.imageNodeId && !shot.videoNodeId) shot.visualBindingDetached = true;
+      if (shot.audioNodeId) shot.audioNodeId = idMap.get(shot.audioNodeId);
+    }
+  }
   const pastedEdges: CanvasEdge[] = clipboard.edges
     .map((e, idx) => {
       const s = idMap.get(e.source);

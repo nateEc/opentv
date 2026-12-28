@@ -37,7 +37,7 @@ import { canSkipWork, isImageLimit, withoutBlockedBranches } from './blocked-bra
 import { bindExecutionProvider, requireUpscaleReview, validateBindings, validateInputMedia, type GenerationGateway, type NodeModelValidationContext } from './execution-provider.ts';
 export type { GeneratedMediaOutput, NodeModelValidationContext } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
-import { shotsByEditorPosition, getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
+import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import { getAllSelectedPresetIds, hasDelimitedPresetSnippet } from '../../shared/node-presets.ts';
 import { computeEstimatedCostUsd } from '../../shared/model-presets.ts';
@@ -218,7 +218,7 @@ function resolveEditorShots(
     }
   };
   if (connectedShots.length) {
-    for (const [shot, index] of shotsByEditorPosition(canvas.nodes, connectedShots)) bind(shot, index);
+    connectedShots.forEach(bind);
   } else {
     const visualIds = new Set(canvas.nodes.filter(n => n.type === 'image' || n.type === 'video').map(n => n.id));
     const children = new Map<string, string[]>();

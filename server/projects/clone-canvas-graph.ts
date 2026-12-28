@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { remapClonedShotBindings } from '../../shared/canvas-graph.ts';
 import { isWorkflowSource } from '../../shared/media-refs.ts';
 import type { CanvasGraph } from '../../shared/canvas-groups.ts';
 import { cloneConnections } from './clone-connections.ts';
@@ -17,18 +16,15 @@ export function cloneCanvasGraph(source: CanvasGraph) {
     return clone;
   });
 
-  remapClonedShotBindings(nodes, idMap);
-  // An editor pairs a directly connected script with clips by position. Keep the missing IDs there,
-  // so a deleted shot still holds its place but its dialogue cannot move to a replacement clip.
-  const editors = new Set(source.nodes.filter(node => node.type === 'editor').map(node => node.id));
-  const direct = new Set(source.edges.filter(edge => editors.has(edge.target)).map(edge => edge.source));
-  source.nodes.forEach(({ id, data }, i) => {
-    if (!direct.has(id)) return;
-    nodes[i].data.scriptShots?.forEach((shot, j) => {
-      if (!shot.visualBindingDetached || shot.imageNodeId || shot.videoNodeId) return;
-      const { imageNodeId, videoNodeId } = data.scriptShots![j];
-      Object.assign(shot, { imageNodeId, videoNodeId });
-    });
-  });
+  // A reused canvas must export like its source, so a missing node's ID stays as it was.
+  // Clearing it would turn a deleted shot into an unbound one that captions other clips.
+  for (const { data } of nodes) {
+    for (const shot of data.scriptShots ?? []) {
+      for (const key of ['imageNodeId', 'videoNodeId', 'audioNodeId'] as const) {
+        const id = shot[key];
+        if (id) shot[key] = idMap.get(id) ?? id;
+      }
+    }
+  }
   return { nodes, ...cloneConnections(source, idMap) };
 }

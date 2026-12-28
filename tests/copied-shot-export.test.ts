@@ -104,24 +104,6 @@ for (const target of ['existing panel', 'new panel', 'direct editor']) {
   });
 }
 
-test('connecting a reused script to a new panel releases visuals that no longer exist', async t => {
-  const { node, script, video, canvas, project, executor, shot } = await fixture(t);
-  const { useAppStore, api } = await loadCanvasStore(t);
-  // A template or ZIP copy wired to an editor keeps the missing IDs so its captions stay off other clips.
-  script.data.scriptShots = [{ ...shot, audioNodeId: undefined, visualBindingDetached: true }];
-  const nodes = [script, node('panel', 'image'), video, node('editor', 'editor')];
-  const edges = [script, video].map(n => ({ id: n.id, source: n.id, target: 'editor' }));
-  useAppStore.setState({ activeProjectId: project.id, activeCanvasId: canvas.id,
-    canvases: { [project.id + ':' + canvas.id]: { ...canvas, nodes, edges } } });
-  api.saveCanvas = async (_id: string, value: CanvasDocument) => value;
-  const { connectNodes, getActiveCanvas } = useAppStore.getState();
-  const captions = async () => (await executor.resolveEditorStitchInputs(project, structuredClone(getActiveCanvas()), 'editor'))
-    .shots.map(s => s.dialogue);
-  assert.deepEqual(await captions(), []);
-  connectNodes(script.id, 'panel');
-  assert.deepEqual(await captions(), ['Original']);
-});
-
 test('/stitch without nodeId skips a partial copy bound only to an image', async t => {
   const { node, script, video, shot, stitch } = await fixture(t);
   script.data.scriptShots = [{ ...shot, videoNodeId: undefined, audioNodeId: undefined, imageNodeId: 'panel' }];
