@@ -92,11 +92,14 @@ export async function prepareComfyVideoWorkflow(
   if (referenceCount > 0) {
     const names = new Set<string>();
     for (const node of Object.values(graph)) collectInputs(node.inputs, names);
-    requireImageInputs(graph, 'OPENTV_LOCAL_H3_WORKFLOW', referenceCount);
-    // Extra slots would be left unbound, even when repeated only in labels or filenames.
-    if ([...names].filter(name => name.startsWith('REF_IMAGE_')).length !== referenceCount) {
-      throw new NodeValidationError('OPENTV_LOCAL_H3_WORKFLOW needs one slot per reference image, numbered from {{REF_IMAGE_1}} without gaps.');
+    const slots = [...names].filter(name => name.startsWith('REF_IMAGE_'));
+    const hasGap = slots.some((_, i) => !names.has('REF_IMAGE_' + (i + 1)));
+    if (slots.length !== referenceCount || hasGap) {
+      // One image request can return multiple files. A planned shortfall can still resolve at dispatch.
+      const code = hasGap || referenceCount > slots.length ? 'video_ref_slot_limit' : 'video_ref_unfilled_slots';
+      throw new NodeValidationError(validationMessage(code, 'en-US'), code);
     }
+    requireImageInputs(graph, 'OPENTV_LOCAL_H3_WORKFLOW', referenceCount);
   }
   // Keep the checked graph in memory until the server assigns the upload names.
   return (vars: Record<string, string>, references: string[]) => {

@@ -13,7 +13,6 @@ import { agentModelRequest, agentProviderModelId } from '../../shared/agent-mode
 import { SessionCanvasMismatchError, AgentImportError, importTurnFiles, requestedVideoVersions, requiresConfirmation, turnAuthorization, workflowPreflight } from './turn-policy.ts';
 import { actionBlockMessage, generationLabel, mayUseCredits } from '../../shared/agent-action.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
-import type { OpenTvAgentTool } from './pi-contract.ts';
 import { randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -90,7 +89,7 @@ import {
   prepareAudioModelUpdate,
   reconcileAudioNodeModelUpdate,
 } from '../projects/account-models.ts';
-import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
+import { parseStoredSession, RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import { getSkillStore, SkillStore } from '../skills/store.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
@@ -115,7 +114,11 @@ import {
   agentInvocation, discoverLocalAgents, getBuiltinAgentDef, resolveAgentIdAlias, resolveDiscoveredAgentBinary,
 } from './discovery.ts';
 import { AgentSettingsConflict, compactDecisions, resolveTurnDecisions } from './turn-decisions.ts';
-import { canvasWrites, computeStructuralCanvasRevision, TurnGuard } from './turn-guard.ts';
+import {
+  combineAdmissionSignal, combineTurnSignals, isTurnAbortError, PendingTurnStarts, reconcileFundingQueueRemovals,
+  rollbackAbortedQueuedTurn, runAfterPreparing, stopAgentSession, stopCanvasActiveSessions, throwIfPrepareAborted, TurnRollbackError,
+} from './turn-cancellation.ts';
+import { canvasWrites, computeStructuralCanvasRevision, isConflictBlockedTool, TurnGuard } from './turn-guard.ts';
 import { portraitChecks, summarizeNode } from './model-context.ts';
 import { buildTurnContext, TURN_GUIDANCE } from './turn-context.ts';
 import { dshFailure } from './dsh-errors.ts';
@@ -262,6 +265,7 @@ interface ActiveRunEntry {
   language: PreparedTurn['language'];
   sessionId: string;
   projectId: string;
+  requestId?: string;
   session: AgentSession;
   abortController: AbortController;
   liveHandle?: AdapterLiveHandle;
@@ -1171,8 +1175,9 @@ export class AgentRuntime {
   private readonly repoRoot: string;
   private readonly grants = new Map<string, Set<string>>();
   private grantLogin?: string;
-  private readonly selecting = new Set<string>();
+  private readonly selecting = new Map<string, Promise<void>>();
   private readonly starting = new Map<string, Promise<void>>();
+  private readonly waitingStarts = new PendingTurnStarts();
   private readonly deleting = new Set<string>();
   private closing = false;
   // Direct tool chains can follow a template without moving the persisted conversation.
@@ -1398,7 +1403,7 @@ export class AgentRuntime {
       try {
         const file = path.join(root, dir, `${id}.json`);
         const raw = await readFile(file, 'utf8');
-        const session = JSON.parse(raw) as AgentSession;
+        const session = parseStoredSession(raw);
         if (session?.id !== id || !Array.isArray(session.messages)) continue;
         // A linked or imported folder may have been assigned a different ID.
         session.projectId = projectId;
@@ -1567,11 +1572,13 @@ export class AgentRuntime {
     const key = runKey(projectId, sessionId);
     if (this.funding.cancel(key)) await this.starting.get(key);
     if (this.selecting.has(key) || this.starting.has(key) || this.preparing.has(key)) throw new SessionProviderMismatchError();
-    this.selecting.add(key);
+    const pending = Promise.withResolvers<void>();
+    this.selecting.set(key, pending.promise);
     try {
       return await this.applySessionPatch(projectId, sessionId, patch);
     } finally {
       this.selecting.delete(key);
+      pending.resolve();
     }
   }
 
@@ -1646,7 +1653,9 @@ export class AgentRuntime {
     const key = runKey(projectId, sessionId);
     this.deleting.add(key);
     this.funding.cancel(key);
+    const pendingCancel = this.waitingStarts.cancel(key);
     try {
+      await pendingCancel?.settled;
       await this.starting.get(key);
       await this.preparing.get(key);
       if (this.activeRuns.has(key)) await this.stopSession(projectId, sessionId);
@@ -2027,7 +2036,9 @@ ${choiceHint}
         if (!changed || original.revision !== guard.binding.revision ||
             !current.canvas.revision || canvas.revision !== current.canvas.revision ||
             computeCanvasRevision(withOriginalSettings(current.canvas, original, snapshot)) !== original.revision) {
-          throw new CanvasRevisionConflictError(guard.binding.revision, current.canvas.revision ?? '');
+          const currentRevision = current.canvas.revision ?? '';
+          guard.markRevisionConflict(currentRevision);
+          throw new CanvasRevisionConflictError(guard.binding.revision, currentRevision, { turnLocked: true });
         }
         guard.binding.revision = current.canvas.revision;
       }
@@ -3615,6 +3626,7 @@ ${choiceHint}
           let ok = true;
           let finishedFileOps = classified.files;
           let finishedNodeId = classified.nodeId;
+          let stopAfterConflict = false;
 
           try {
             if (!normName) {
@@ -3629,6 +3641,10 @@ ${choiceHint}
             }
 
             const name = 'opentv_' + normName;
+            if (guard.revisionConflict && isConflictBlockedTool(normName)) {
+              stopAfterConflict = true;
+              throw new CanvasRevisionConflictError(guard.binding.revision, guard.conflictCurrentRevision, { turnLocked: true });
+            }
             if (normName === 'run_workflow') {
               const issue = workflowPreflight(guard, content, parsedArgs);
               if (typeof issue === 'object') throw new Error(issue.retry);
@@ -3711,9 +3727,11 @@ ${choiceHint}
             }
           } catch (err) {
             ok = false;
+            if (err instanceof CanvasRevisionConflictError && err.turnLocked) stopAfterConflict = true;
             toolResult = {
               error: diagnosticMessage(err, true),
               ...(err instanceof NodeValidationError ? { code: 'node_validation_error', reason: err.code } : {}),
+              ...(err instanceof CanvasRevisionConflictError ? { code: err.code } : {}),
             };
           }
           abortSignal.throwIfAborted();
@@ -3746,6 +3764,11 @@ ${choiceHint}
           );
           if (guard.blockReason) {
             await callbacks.onMessageComplete(finalMsgId, '', 'final_answer');
+            return;
+          }
+          if (stopAfterConflict) {
+            const text = await progress.fallback(projectDir);
+            await callbacks.onMessageComplete(finalMsgId, text, 'final_answer');
             return;
           }
 
@@ -4138,17 +4161,18 @@ ${choiceHint}
   }
 
   private async drainNextQueuedMessage(projectId: string, sessionId: string): Promise<void> {
-    // The last queued edit can still be saving as the preceding turn finishes.
-    while (this.preparing.has(runKey(projectId, sessionId))) await this.preparing.get(runKey(projectId, sessionId));
-    await this.withSessionEdit(projectId, sessionId, async key => {
-      if (this.activeRuns.has(runKey(projectId, key))) return;
-      const session = await this.getSession(projectId, key);
-      if (session?.state !== 'idle' || !session.queuedMessages?.length) return;
-      await this.dispatchQueued(session, session.queuedMessages[0], false);
-    });
+    const key = runKey(projectId, sanitizeId(sessionId));
+    await this.waitingStarts.trackRunning(key, this.funding, async (startSignal, setRequestId) => {
+      await runAfterPreparing(this.preparing, key, startSignal, () => this.withSessionEdit(projectId, sessionId, async id => {
+        if (startSignal.aborted || this.waitingStarts.hasUnconditionalStop(key) || this.activeRuns.has(runKey(projectId, id))) return;
+        const session = await this.getSession(projectId, id);
+        if (startSignal.aborted || this.waitingStarts.hasUnconditionalStop(key) || session?.state !== 'idle' || !session.queuedMessages?.length || setRequestId(session.queuedMessages[0].requestId)) return;
+        await this.dispatchQueued(session, session.queuedMessages[0], false, startSignal);
+      }));
+    }, true);
   }
 
-  private async dispatchQueued(session: AgentSession, item: AgentQueuedMessage, manual: boolean) {
+  private async dispatchQueued(session: AgentSession, item: AgentQueuedMessage, manual: boolean, startSignal: AbortSignal) {
     const { projectId, id } = session;
     try {
       const active = this.activeRuns.get(runKey(projectId, id));
@@ -4156,10 +4180,17 @@ ${choiceHint}
         await this.assertAndBindSessionCanvas(projectId, session, item.canvasId);
         active.guard.advanceQueue(session);
         await this.turnCanvas(projectId, session.canvasId, item);
-        if (this.activeRuns.get(runKey(projectId, id)) === active) await this.stopSession(projectId, id);
+        startSignal.throwIfAborted();
+        if (this.activeRuns.get(runKey(projectId, id)) === active) await this.stopSessionInternal(projectId, id, undefined, startSignal);
+        startSignal.throwIfAborted();
       }
-      return await this.prepareTurn(projectId, id, item, item.id);
+      return await this.prepareTurn(projectId, id, item, item.id, startSignal);
     } catch (error) {
+      if (startSignal.aborted) {
+        if (manual) throw new AgentTurnNotSavedError('Could not send the queued message.', { cause: error });
+        if (error instanceof TurnRollbackError) throw error;
+        return { session, queued: true };
+      }
       // The failed preparation used a detached snapshot. Keep the original
       // queue, without synthesizing a user message or retrying the previous task.
       if (!this.activeRuns.has(runKey(projectId, id))) {
@@ -4313,14 +4344,14 @@ ${choiceHint}
     }
   }
 
-  async enqueueMessage(
-    projectId: string, sessionId: string, input: SendAgentMessageInput,
-  ): Promise<AgentSession> {
-    return this.withSessionEdit(projectId, sessionId, key => this.enqueueInput(projectId, key, input));
+  async enqueueMessage(projectId: string, sessionId: string, input: SendAgentMessageInput): Promise<AgentSession> {
+    const key = runKey(projectId, sanitizeId(sessionId));
+    if (this.funding.consumeCancelHold(key, input.requestId)) throw new AgentTurnNotSavedError('Could not queue the message.');
+    return this.withSessionEdit(projectId, sessionId, id => this.enqueueInput(projectId, id, input));
   }
 
   private async enqueueInput(
-    projectId: string, sessionId: string, input: SendAgentMessageInput,
+    projectId: string, sessionId: string, input: SendAgentMessageInput, startSignal?: AbortSignal,
   ): Promise<AgentSession> {
     // Keep the accepting run's guard even if inference finishes during the
     // first queue save. Automatic dispatch waits for this session edit.
@@ -4334,7 +4365,7 @@ ${choiceHint}
     const canvas = await this.turnCanvas(projectId, session.canvasId, input);
     const item: AgentQueuedMessage = {
       id: `q-${randomUUID().slice(0, 8)}`,
-      requestId: input.requestId || randomUUID(),
+      requestId: input.requestId?.trim() || randomUUID(),
       content: input.content, locale: parseUiLocale(input.locale),
       canvasId: canvas.id,
       expectedRevision: canvas.revision,
@@ -4360,6 +4391,8 @@ ${choiceHint}
         canvas.nodes.some(n => n.id === stageId && n.type === 'stage3d' && n.data.prompt === input.stagePrompt)) {
       item.stagePrompt = input.stagePrompt;
     }
+    const stopSignal = combineTurnSignals(startSignal, input.signal, input.fundingPreview?.signal);
+    stopSignal?.throwIfAborted();
     session.queuedMessages = [...(session.queuedMessages ?? []), item];
     session.updatedAt = new Date().toISOString();
     try {
@@ -4367,6 +4400,10 @@ ${choiceHint}
     } catch (error) {
       session.queuedMessages = session.queuedMessages.filter(q => q !== item);
       throw new AgentTurnNotSavedError('Could not queue the message.', { cause: error });
+    }
+    if (stopSignal?.aborted) {
+      await rollbackAbortedQueuedTurn(session, item, s => this.saveSession(s), (s, f) => this.emitSessionSnapshot(s, f));
+      stopSignal.throwIfAborted();
     }
     if (item.stagePrompt && active) {
       // Never hold the session edit or starting gate behind a long tool.
@@ -4429,18 +4466,16 @@ ${choiceHint}
     });
   }
 
-  async sendQueuedMessageNow(
-    projectId: string,
-    sessionId: string,
-    queueId: string,
-  ): Promise<{ session: AgentSession; queued: boolean }> {
-    return this.withSessionEdit(projectId, sessionId, async key => {
+  async sendQueuedMessageNow(projectId: string, sessionId: string, queueId: string): Promise<{ session: AgentSession; queued: boolean }> {
+    return this.withSessionEdit(projectId, sessionId, key => this.waitingStarts.trackRunning(runKey(projectId, key), this.funding, async (startSignal, setRequestId) => {
       const session = await this.getMutableSession(projectId, key);
+      if (startSignal.aborted) throw new AgentTurnNotSavedError('Could not send the queued message.');
       if (!session) throw new Error(`Agent session ${sessionId} not found`);
       const target = session.queuedMessages?.find(q => q.id === queueId);
       if (!target) throw new Error(`Queued message ${queueId} not found`);
-      return this.dispatchQueued(session, target, true);
-    });
+      if (setRequestId(target.requestId)) throw new AgentTurnNotSavedError('Could not send the queued message.');
+      return this.dispatchQueued(session, target, true, startSignal);
+    }));
   }
 
   private async consumeQueuedStagePrompt(canvas: CanvasDocument, item: AgentQueuedMessage, run: ActiveRunEntry) {
@@ -4492,52 +4527,48 @@ ${choiceHint}
     projectId: string, sessionId: string, input: SendAgentMessageInput,
   ) {
     const key = runKey(projectId, sessionId);
-    while (this.starting.has(key)) await this.starting.get(key);
-    if (this.selecting.has(key)) throw new SessionProviderMismatchError();
-    if (this.closing || this.deleting.has(key) || (input.receiptId && this.activeRuns.has(key))) {
-      throw new TurnInProgressError('Agent session is busy or closing');
-    }
-    const gate = Promise.withResolvers<void>();
-    this.starting.set(key, gate.promise);
-    try {
-      return await this.beginTurn(projectId, sessionId, input);
-    } finally {
-      this.starting.delete(key);
-      gate.resolve();
-    }
+    return this.waitingStarts.runWithGate(runKey, projectId, sessionId, key, this.starting, this.funding, input,
+      () => new AgentTurnNotSavedError('Could not load the target canvas or save the message.'),
+      () => {
+        if (this.selecting.has(key)) throw new SessionProviderMismatchError();
+        if (this.closing || this.deleting.has(key) || (input.receiptId && this.activeRuns.has(key))) {
+          throw new TurnInProgressError('Agent session is busy or closing');
+        }
+      },
+      startSignal => this.beginTurn(projectId, sessionId, input, undefined, startSignal));
   }
 
   private async beginTurn(
-    projectId: string,
-    sessionId: string,
-    input: SendAgentMessageInput,
-    queueId?: string,
+    projectId: string, sessionId: string, input: SendAgentMessageInput, queueId?: string, startSignal?: AbortSignal,
   ): Promise<{ session: AgentSession; queued: boolean; steered?: boolean }> {
     try {
-      return await this.withSessionEdit(projectId, sessionId, key => this.prepareTurn(projectId, key, input, queueId));
+      return await this.withSessionEdit(projectId, sessionId, key => this.prepareTurn(projectId, key, input, queueId, startSignal));
     } catch (error) {
       if (error instanceof AgentSettingsConflict || error instanceof StaleAgentSelectionError
         || error instanceof SessionCanvasMismatchError || error instanceof SessionProviderMismatchError
         || error instanceof AgentImportError || error instanceof TurnInProgressError
-        || error instanceof CanvasRevisionConflictError || error instanceof AgentTurnNotSavedError) throw error;
+        || error instanceof CanvasRevisionConflictError || error instanceof AgentTurnNotSavedError
+        || isTurnAbortError(input)) throw error;
       throw new AgentTurnNotSavedError('Could not load the target canvas or save the message.', { cause: error });
     }
   }
 
   private async prepareTurn(
-    projectId: string, sessionId: string, input: SendAgentMessageInput, queueId?: string,
+    projectId: string, sessionId: string, input: SendAgentMessageInput, queueId?: string, startSignal?: AbortSignal,
   ): Promise<{ session: AgentSession; queued: boolean; steered?: boolean }> {
-    input.signal?.throwIfAborted();
+    const prepareSignal = combineTurnSignals(startSignal, input.signal, input.fundingPreview?.signal);
+    prepareSignal?.throwIfAborted();
     const generation = this.accountGeneration;
     const existingRun = this.activeRuns.get(runKey(projectId, sessionId));
     if (existingRun && (existingRun.guard.writesClosed || queueId || input.followUpMode !== 'steer' || !existingRun.liveHandle?.steer)) {
       if (queueId) throw new AgentSettingsConflict('A turn is already running.');
-      return { session: await this.enqueueInput(projectId, sessionId, input), queued: true };
+      return { session: await this.enqueueInput(projectId, sessionId, input, startSignal), queued: true };
     }
 
     // Never mutate an active turn's authority from a follow-up message.
     const session = existingRun ? structuredClone(existingRun.session) : await this.getSession(projectId, sessionId);
     if (!session) throw new Error('Unknown agent session.');
+    const rollbackSnapshot = !existingRun && prepareSignal ? structuredClone(session) : undefined;
     if (queueId) {
       const queued = session.queuedMessages?.find(q => q.id === queueId);
       if (!queued) throw new Error('Unknown queued message.');
@@ -4591,10 +4622,12 @@ ${choiceHint}
     }
     let selection: PreparedTurn['selection'];
     if (native && !session.textOnly && !session.messages.length && !session.compactedSummary && !existingRun && !queueId && input.fundingPreview) {
+      prepareSignal?.throwIfAborted();
       const key = runKey(projectId, session.id);
       if (this.closing || this.deleting.has(key) || generation !== this.accountGeneration) throw new SessionProviderMismatchError();
       const preview = await this.funding.consume(key, this.providers, resolved.textModelOverride || session.modelId,
-        pi, input.fundingPreview.scope, input.signal, input.fundingPreview.signal);
+        pi, input.fundingPreview.scope, combineTurnSignals(startSignal, input.signal), input.fundingPreview.signal, input.requestId?.trim() || undefined);
+      reconcileFundingQueueRemovals(session, rollbackSnapshot, preview.queueReconciliation);
       if (preview.blocked) throw new DirectorShortfallError('Insufficient balance.');
       selection = preview.selection;
     }
@@ -4603,9 +4636,14 @@ ${choiceHint}
       if (input.signal.aborted) abortController.abort();
       else input.signal.addEventListener('abort', () => abortController.abort(), { once: true });
     }
+    prepareSignal?.throwIfAborted();
     if (!session.textOnly && session.agentId === NATIVE_AGENT_ID && session.mode !== 'plan') {
-      input = { ...input, content: await importTurnFiles(this.projectStore, projectId, input.content, abortController.signal) };
+      input = {
+        ...input,
+        content: await importTurnFiles(this.projectStore, projectId, input.content, combineAdmissionSignal(abortController.signal, prepareSignal)),
+      };
     }
+    prepareSignal?.throwIfAborted();
     const effectiveContent =
       input.content.trim() ||
       (input.attachments?.length
@@ -4669,7 +4707,7 @@ ${choiceHint}
     }
     const guard = new TurnGuard({
       projectId, canvasId: canvas.id, revision: canvas.revision!,
-      structuralRevision: computeStructuralCanvasRevision(canvas),
+      structuralRevision: computeStructuralCanvasRevision(canvas), nonTransientRevision: computeStructuralCanvasRevision(canvas, { ignoreLayout: false }),
       mode: effectiveMode,
       executionScope: input.explicitSettings?.executionScope, selectedNodeIds: selected, requiredProviderIds,
       initialNodeIds: canvas.nodes.map(n => n.id),
@@ -4681,8 +4719,9 @@ ${choiceHint}
         abortController.abort(current && identity && current.owner !== identity.owner ? new WorkspaceUnavailableError() : undefined);
       }
       abortController.signal.throwIfAborted();
-    } : undefined, receipt => { userMsg.canvasReceipt = receipt; });
+    } : undefined, receipt => { userMsg.canvasReceipt = receipt; }, abortController.signal);
     if (existingRun) {
+      guard.close();
       await existingRun.guard.checkLogin?.();
       const live = existingRun.session;
       const binding = existingRun.guard.binding;
@@ -4698,10 +4737,11 @@ ${choiceHint}
         && binding.revision === canvas.revision && sameScope
         && JSON.stringify(binding.requiredProviderIds) === JSON.stringify(requiredProviderIds);
       if (canSteer && !existingRun.stopped && existingRun.liveHandle?.steer) {
+        prepareSignal?.throwIfAborted();
         try {
           await existingRun.liveHandle.steer(turn);
         } catch {
-          return { session: await this.enqueueInput(projectId, sessionId, input), queued: true };
+          return { session: await this.enqueueInput(projectId, sessionId, input, startSignal), queued: true };
         }
         live.messages.push(userMsg);
         live.updatedAt = new Date().toISOString();
@@ -4709,7 +4749,7 @@ ${choiceHint}
         this.emitSessionSnapshot(live, true);
         return { session: live, queued: false, steered: true };
       }
-      return { session: await this.enqueueInput(projectId, sessionId, input), queued: true };
+      return { session: await this.enqueueInput(projectId, sessionId, input, startSignal), queued: true };
     }
 
     // Record interactive choiceCard response on the most recent choiceCard message
@@ -4750,16 +4790,23 @@ ${choiceHint}
       plan: [],
     };
     session.updatedAt = new Date().toISOString();
+    prepareSignal?.throwIfAborted();
     await this.saveSession(session);
+    const checkAborted = (label?: string) => throwIfPrepareAborted(
+      prepareSignal, session, rollbackSnapshot, s => this.saveSession(s), (s, f) => this.emitSessionSnapshot(s, f), label);
+    await checkAborted();
     // Commit the seed only after the user message is durable and before
     // inference can issue a write against this turn's canvas revision.
     const consumed = input.stagePrompt ? await this.consumeStagePrompt(canvas, input, guard) : undefined;
+    if (input.stagePrompt) await checkAborted(consumed ? language.copy.stopped : undefined);
     this.emitSessionSnapshot(session, true);
+    await checkAborted(consumed ? language.copy.stopped : undefined);
 
     const runEntry: ActiveRunEntry = {
       language,
       sessionId,
       projectId,
+      requestId: input.requestId?.trim() || undefined,
       session,
       abortController,
       pendingApprovals: new Map(),
@@ -5075,9 +5122,7 @@ ${choiceHint}
         if (stopChecks?.size) await Promise.all(stopChecks);
         abortController.signal.throwIfAborted();
         const { runPiTurn } = await import('./pi-embedded.ts');
-        const { canvasScriptPath, resultSanitizer, serializeWrite } = await import('./pi-tools.ts');
-        const approvedScripts = new Map<string, string>();
-        const sanitize = await resultSanitizer(projectDir);
+        const { createPiExtraTools } = await import('./pi-tools.ts');
         const key = runKey(projectId, sessionId);
         abortController.signal.throwIfAborted();
         const { canvas } = context;
@@ -5087,49 +5132,12 @@ ${choiceHint}
         const turnScope = chargeScope(await this.providers.getAccountStatus());
         const authorize = turnAuthorization(input.content, input.selectedNodeIds ?? [], canvas.nodes, canvas.id, context.guard.binding.executionScope);
         const signal = abortController.signal;
-        const extraTools: OpenTvAgentTool[] = [];
-        for (const { function: spec } of NATIVE_AGENT_TOOLS) {
-          if (!['update_plan', 'get_project_snapshot', 'create_canvas_node', 'update_canvas_node',
-            'create_story_entity', 'read_canvas_file', 'write_canvas_file', 'list_project_files'].includes(spec.name)) continue;
-          const readOnly = ['get_project_snapshot', 'read_canvas_file', 'list_project_files'].includes(spec.name);
-          extraTools.push({
-            name: 'opentv_' + spec.name, parameters: spec.parameters, description: spec.description,
-            readOnly, needsConfirm: false,
-            prepare: spec.name !== 'write_canvas_file' ? undefined : async (args, ctx, callId) => {
-              const rel = String(args.relativePath || '');
-              const file = await canvasScriptPath(projectDir, rel);
-              const exists = await stat(file).then(() => true, error => {
-                if (error.code !== 'ENOENT') throw error;
-                return false;
-              });
-              if (!exists && !ctx.askBeforeExecution) return true;
-              const toolName = 'opentv_write_canvas_file';
-              if (!ctx.authorized?.(toolName, args) && !await ctx.confirm({
-                toolName, title: 'Write canvas script', detail: rel,
-              })) return false;
-              if (exists) approvedScripts.set(callId, rel);
-              return true;
-            },
-            execute: async (raw, ctx) => {
-              const args = raw as Record<string, unknown>;
-              const id = ctx.callId ?? '';
-              const overwrite = approvedScripts.has(id) && approvedScripts.get(id) === args.relativePath;
-              approvedScripts.delete(id);
-              const execute = async () => {
-                signal.throwIfAborted();
-                let out: NativeToolOutput | undefined;
-                const value = await this.executeNativeTool(turn, spec.name, args, context.guard, result => { out = result; }, overwrite);
-                if (out?.plan) await callbacks.onPlanUpdate(out.plan);
-                for (const file of out?.fileOps ?? []) turnChangedFilesMap.set(file.path, file);
-                ctx.recordResult?.(spec.name, value);
-                const visible = context.guard.progress.onToolResult(spec.name, value, id);
-                const text = sanitize(JSON.stringify(visible)).slice(0, 24000);
-                return { content: [{ type: 'text' as const, text }] };
-              };
-              return readOnly ? execute() : serializeWrite(projectId, execute);
-            },
-          });
-        }
+        const extraTools = await createPiExtraTools({
+          specs: NATIVE_AGENT_TOOLS, projectId, projectDir, signal, guard: context.guard,
+          executeNative: (name, args, onOut, overwrite) => this.executeNativeTool(turn, name, args, context.guard, onOut, overwrite),
+          onPlanUpdate: plan => callbacks.onPlanUpdate(plan),
+          onFileOp: file => { turnChangedFilesMap.set(file.path, file); },
+        });
         await runPiTurn({
           authorizeText: context.authorizeText,
           selection: context.selection, session: turn, cwd: projectDir, systemPrompt, language: context.language, callbacks,
@@ -5188,7 +5196,7 @@ ${choiceHint}
         abortController.signal.throwIfAborted();
         this.activeTurns.set(key, context.guard);
         const unregister = registerTurn(url.href);
-        const revoke = () => { unregister(); this.activeTurns.delete(key); };
+        const revoke = () => { unregister(); this.activeTurns.delete(key); context.guard.close(); };
         abortController.signal.addEventListener('abort', revoke, { once: true });
         try {
           await this.runLocalCliTurn(turn, context.projectDir, context.turn, instructions, url.href,
@@ -5288,6 +5296,7 @@ ${choiceHint}
       } });
       throw error;
     } finally {
+      context.guard.close();
       try {
         const cancelled = abortController.signal.aborted || session.state === 'cancelled';
         const activeEntry = this.activeRuns.get(runKey(projectId, sessionId));
@@ -5360,56 +5369,21 @@ ${choiceHint}
     return result ?? startRes.session;
   }
 
-  async stopSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
-    const key = runKey(projectId, sessionId);
-    if (this.funding.cancel(key)) await this.starting.get(key);
-    const active = this.activeRuns.get(key);
-    const check = this.getMutableSession(projectId, sessionId);
-    if (active) (active.stopChecks ??= new Set()).add(check);
-    const session = await check;
-    active?.stopChecks?.delete(check);
-    if (!session || session.state === 'failed') return session;
-    if (active?.projectId === projectId) {
-      active.guard.advanceQueue(active.session);
-      active.stopped = true;
-      for (const resolve of active.pendingApprovals.values()) resolve(false);
-      active.pendingApprovals.clear();
-      active.abortController.abort();
-      await active.promise.catch(() => {});
-    }
+  async stopSession(projectId: string, sessionId: string, expectedRequestId?: string): Promise<AgentSession | null> { return this.stopSessionInternal(projectId, sessionId, expectedRequestId); }
 
-    session.state = 'cancelled';
-    session.error = active?.language.copy.stopped ?? (await this.resolveLanguage()).copy.stopped;
-    session.errorCode = 'ABORTED';
-    session.billing = undefined;
-    session.turnActivity = undefined;
-    session.approvals = undefined;
-    session.messages = session.messages.map((m) => {
-      if (m.status === 'streaming' || m.streaming) return { ...m, status: 'completed', streaming: false };
-      if (m.toolEvent && m.toolEvent.status === 'running') {
-        return { ...m, toolEvent: { ...m.toolEvent, status: 'failed', finishedAt: Date.now() } };
-      }
-      return m;
-    });
-    session.updatedAt = new Date().toISOString();
-    await this.saveSession(session);
-    this.emitSessionSnapshot(session, true);
-    return session;
+  private async stopSessionInternal(projectId: string, sessionId: string, expectedRequestId?: string, excludeStartSignal?: AbortSignal): Promise<AgentSession | null> {
+    return stopAgentSession({
+      funding: this.funding, waitingStarts: this.waitingStarts, starting: this.starting, preparing: this.preparing, selecting: this.selecting,
+      activeRuns: this.activeRuns, queuedReports: this.queuedReports, runKey,
+      withSessionEdit: (p, s, edit) => this.withSessionEdit(p, s, edit),
+      getMutableSession: (p, s) => this.getMutableSession(p, s), saveSession: s => this.saveSession(s),
+      emitSessionSnapshot: (s, f) => this.emitSessionSnapshot(s, f), resolveStoppedLabel: async () => (await this.resolveLanguage()).copy.stopped,
+      scheduleQueueDrain: (p, s, snap) => { void this.drainNextQueuedMessage(p, s).catch(() => this.reportQueueSaveFailure(snap)); },
+    }, projectId, sessionId, expectedRequestId, excludeStartSignal);
   }
 
   async stopCanvasSessions(projectId: string, canvasId: string): Promise<string[]> {
-    const target = canvasId.trim();
-    if (!target) return [];
-    const matchingIds: string[] = [];
-    for (const run of this.activeRuns.values()) {
-      if (run.projectId !== projectId) continue;
-      if (run.session.canvasId === target || (!run.session.canvasId && target === 'canvas-1')) {
-        matchingIds.push(run.session.id);
-      }
-    }
-    if (matchingIds.length === 0) return [];
-    await Promise.allSettled(matchingIds.map((sid) => this.stopSession(projectId, sid)));
-    return matchingIds;
+    return stopCanvasActiveSessions(this.activeRuns, projectId, canvasId, (p, sid) => this.stopSession(p, sid));
   }
 
   async compactSession(projectId: string, sessionId: string, locale?: UiLocale): Promise<AgentSession | null> {
