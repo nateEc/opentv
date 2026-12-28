@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from '../projects/project-files.ts';
 import { publishStitch, sidecarMetadata, SubtitleRestoreError } from './stitch-output.ts';
 import { renderCaptions } from './appkit-captions.ts';
+import { orderVoicesByClip } from '../../shared/stitch-sources.ts';
 import { incomingTransition, transitionDurationSec } from '../../shared/editor-transition.ts';
 import type { ShotCaption, SubtitleStyleKind } from '../../shared/editor-subtitle.ts';
 import { editorAss } from './editor-captions.ts';
@@ -992,8 +993,7 @@ export async function alignSequentialAudioTracks(
   let nextVoiceoverSec = 0;
   let sfxIdx = 0;
   const aligned: StitchAudioInput[] = [];
-
-  for (const track of tracks) {
+  for (const track of orderVoicesByClip(tracks)) {
     signal?.throwIfAborted();
     if (track.startSec !== undefined) {
       aligned.push(track);

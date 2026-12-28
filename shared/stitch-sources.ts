@@ -81,6 +81,16 @@ function matchPanels(
   });
 }
 
+// Voices share one playback cursor, so those tied to a clip must follow cut order.
+// Explicit start times, unbound voices, music and sound effects keep their places.
+export function orderVoicesByClip<T extends { role?: string; startSec?: number; clipIndex?: number }>(tracks: T[]): T[] {
+  const indexed = (track: T) => (track.role ?? 'voiceover') === 'voiceover' &&
+    track.startSec === undefined && track.clipIndex !== undefined;
+  const voices = tracks.filter(indexed).sort((a, b) => a.clipIndex! - b.clipIndex!);
+  let next = 0;
+  return tracks.map(track => indexed(track) ? voices[next++] : track);
+}
+
 function planShotAudio(
   script: ScriptShot[], firstClip: Map<string, number>, slots: (ScriptShot | undefined)[], overflow: ScriptShot[],
 ) {

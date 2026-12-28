@@ -138,7 +138,7 @@ function audible(pcm: Buffer, start: number) {
 
 test('rendered voiceovers follow cuts without moving background tracks or explicit standalone files', async t => {
   const { server, canvas, project, media } = await fixture(t, true);
-  for (const id of ['B5', 'D10', 'G4', 'P7', 'M-02', 'M-05a', 'M-06a', 'M-12']) {
+  for (const id of ['B5', 'D10', 'G4', 'P7', 'M-02', 'M-05a', 'M-06a', 'M-12', 'E12', 'E17']) {
     const row = stitchCases.find(r => r.id === id)!;
     const { doc, body } = stitchCase(row, canvas, media);
     const actual = await renderCase(server, doc, body, project.rootDir, row.clips);
@@ -187,6 +187,28 @@ test('shared and template bundles keep shot links, captions and voices in anothe
     const actual = await renderCase(server, copy, { ...body, nodeId: byLabel.get('edit') }, target.rootDir, row.clips);
     assert.deepEqual(actual, { sub: 'A/B', voice: '-/B' }, kind);
     assert.deepEqual(buffer, original);
+  }
+});
+
+test('reused storyboards keep each caption and voice with its clip after shots are removed or reordered', async t => {
+  // Reuse detaches a shot whose panel and clip are both gone.
+  for (const [id, shots] of [['E15', 'Az B2'], ['E16', 'A1 Bz C3'], ['E18'], ['E19']]) {
+    const { server, project, canvas, media } = await fixture(t, true);
+    const { store, templateStore } = server;
+    const row = stitchCases.find(r => r.id === id)!;
+    const { doc } = stitchCase({ ...row, shots: shots ?? row.shots }, canvas, media);
+    await store.updateCanvas(project.id, canvas.id, { nodes: doc.nodes, edges: doc.edges });
+    const { buffer } = await exportProjectZip(store, project.id);
+    const saved = await templateStore.saveTemplate({ name: id, nodes: doc.nodes, edges: doc.edges });
+    const imported = (await store.createProject({ name: id })).project;
+    for (const [target, copy] of [
+      [project, (await templateStore.instantiateCanvas(store, project.id, saved.id)).canvas],
+      [imported, await importCanvasFromZip(store, imported.id, buffer)],
+    ] as const) {
+      const nodeId = copy.nodes.find(n => n.type === 'editor')!.id;
+      const actual = await renderCase(server, copy, { nodeId, generateSrt: true }, target.rootDir, row.clips);
+      assert.deepEqual(actual, { sub: row.sub, voice: row.voice }, id + (target === imported ? ' ZIP' : ' template'));
+    }
   }
 });
 
