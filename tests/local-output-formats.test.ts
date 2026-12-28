@@ -11,12 +11,12 @@ const svg = '<?xml version="1.0"?><!-- preview --><!DOCTYPE svg><svg xmlns="http
 const utf16 = Buffer.from('\ufeff' + svg, 'utf16le');
 type File = [string, string, Buffer];
 
-function collect(files: File[], image: boolean) {
-  return collectComfyOutputs(files.map(([filename]) => ({ filename })), image, undefined, async ({ filename }) => {
+async function collect(files: File[], image: boolean) {
+  return (await collectComfyOutputs(files.map(([filename]) => ({ filename })), image, undefined, async ({ filename }) => {
     const [, header, buffer] = files.find(([name]) => name === filename)!;
     const response = new Response(new Uint8Array(buffer), { headers: header ? { 'Content-Type': header } : {} });
     return { response, sourceUrl: filename };
-  });
+  })).outputs;
 }
 
 test('opaque placeholders are not local images even in a base64 field', async () => {

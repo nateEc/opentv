@@ -664,7 +664,7 @@ export async function collectComfyOutputs(
   let downloadError: Error | undefined, invalidOutput: Error | undefined, previewError: Error | undefined;
   for (const batch of [saved, previews]) {
     const outputs = [];
-    let extraMovie = false; // later pictures take an earlier position than in the workflow
+    const movieSlots: number[] = [];
     let unsupportedVideo: Error | undefined;
     let missingOutput: Error | undefined;
     for (const item of batch) {
@@ -730,11 +730,11 @@ export async function collectComfyOutputs(
       }
       if (mimeType) {
         if (unsupportedVideo) missingOutput ??= unsupportedVideo;
-        outputs.push({ buffer, mimeType, sourceUrl, ...(extraMovie && { moved: true }) });
+        outputs.push({ buffer, mimeType, sourceUrl });
         continue;
       }
       if (image && await isExtraMovie(item, type, buffer, signal)) {
-        extraMovie = true;
+        movieSlots.push(outputs.length);
         continue;
       }
       const declared = matchingComfyMime(Buffer.from([0]), null, filename, image)
@@ -761,7 +761,7 @@ export async function collectComfyOutputs(
     if (outputs.length) {
       // The saver numbers files by position. Never compact a partially downloaded batch.
       if (missingOutput) throw missingOutput;
-      return outputs;
+      return { outputs, ...(movieSlots.length && { movieSlots }) };
     }
   }
   if (downloadError) throw downloadError;

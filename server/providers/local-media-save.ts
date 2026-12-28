@@ -2,9 +2,10 @@ import { constants, type Stats } from 'node:fs';
 import { access, chmod, readlink, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from '../projects/project-files.ts';
+import { copyFile, lstat, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from '../projects/project-files.ts';
 import { assertActiveLibrary } from '../projects/library-scope.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
+import { localImageMime } from './local-image-format.ts';
 import type { MediaGenerationResult } from './store.ts';
 
 type Save = () => Promise<MediaGenerationResult>;
@@ -296,8 +297,9 @@ export async function saveLocalMedia(result: MediaGenerationResult, target?: str
   if (!target || !result.outputs.length) return result;
   const ext = path.extname(target);
   const stem = ext ? target.slice(0, -ext.length) : target;
+  const outputPath = (i: number) => i === 0 ? target : `${stem}-${i + 1}${ext}`;
   const outputs = result.outputs.map((output, i) => ({
-    ...output, moved: undefined, savedPath: i === 0 ? target : `${stem}-${i + 1}${ext}`,
+    ...output, savedPath: outputPath(i),
   }));
   async function write() {
     const first = outputs[0].savedPath;
@@ -316,10 +318,11 @@ export async function saveLocalMedia(result: MediaGenerationResult, target?: str
     for (const dir of dirs) writes.set(dir, gate.promise);
     try {
       await Promise.all(previous);
-      // The file at the new position may be another picture that the movie replaced.
-      for (const [i, { savedPath }] of outputs.entries()) {
-        if (result.outputs[i].moved && await existing(savedPath)) {
-          throw Object.assign(new Error('An image that changed position would replace a saved file.'), { code: 'LOCAL_OUTPUT_INVALID' });
+      // A GIF saved where a movie named .gif was left out means that the movie replaced it.
+      for (const slot of result.movieSlots ?? []) {
+        const file = await resolveTarget(outputPath(slot));
+        if ((await existing(file))?.isFile() && localImageMime(await readFile(file)) === 'image/gif') {
+          throw Object.assign(new Error('A movie took the place of a saved GIF.'), { code: 'LOCAL_OUTPUT_INVALID' });
         }
       }
       await publish(destinations);

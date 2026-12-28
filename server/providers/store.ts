@@ -248,7 +248,7 @@ export interface MediaAssetBuffer {
   buffer: Buffer;
   mimeType: string;
   sourceUrl?: string;
-  savedPath?: string; moved?: boolean; // an extra movie before it was left out
+  savedPath?: string;
 }
 
 export interface MediaGenerationResult {
@@ -259,7 +259,7 @@ export interface MediaGenerationResult {
   providerId: string;
   predictionId?: string;
   estimatedCostUsd?: number;
-  outputs: MediaAssetBuffer[];
+  outputs: MediaAssetBuffer[]; movieSlots?: number[]; // output positions where a movie named .gif was left out
 }
 
 export { MissingProviderCredentialsError, ModelUnavailableError };
@@ -2859,9 +2859,8 @@ export class ProviderService {
         imageEdited: Boolean(local.referenceImages?.length),
         modelId: model.id,
         providerId: provider.id,
-        predictionId: res.predictionId,
+        ...res,
         estimatedCostUsd: 0,
-        outputs: res.outputs,
       }, req.saveToPath);
     }
 

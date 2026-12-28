@@ -101,7 +101,7 @@ export interface LocalImageGenerationOptions {
 }
 
 export interface LocalGenerationResult {
-  outputs: LocalMediaOutput[];
+  outputs: LocalMediaOutput[]; movieSlots?: number[];
   predictionId?: string;
 }
 
@@ -494,7 +494,7 @@ async function runComfyPromptAndDownload(opts: {
     throw new Error(`Local generation timed out waiting for job ${promptId}`);
   });
 
-  const outputs = await collectComfyOutputs(outputItems, !!opts.preferImages, opts.signal, async item => {
+  const result = await collectComfyOutputs(outputItems, !!opts.preferImages, opts.signal, async item => {
     const qs = new URLSearchParams({
       filename: item.filename,
       subfolder: item.subfolder || '',
@@ -509,7 +509,7 @@ async function runComfyPromptAndDownload(opts: {
     return { response, sourceUrl };
   });
   await opts.onProgress?.('Local generation complete');
-  return { outputs, predictionId: promptId };
+  return { ...result, predictionId: promptId };
 }
 
 async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {
