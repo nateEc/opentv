@@ -114,12 +114,22 @@ export function computeDockAnchor(input: DockAnchorInput): DockAnchor {
       };
     }
   }
-  // With no room above or beside the card, let the dock ride over its lower
-  // edge instead of recentering the user's viewport after each pan.
+  // If the lower dock would hide the grab area, use whichever edge leaves
+  // more of the card exposed. Keep both action rows and a 24px prompt.
+  const grabHeight = 44;
+  const topInset = 8;
+  const protectCard = input.allowCardOverlap && visualDock && roomBelow < compactHeight &&
+    bottomSafeEdge - compactHeight < nodeTopY + grabHeight;
+  const useTop = protectCard && nodeBottomY - topInset > bottomSafeEdge - nodeTopY;
+  const available = useTop ? nodeBottomY - topInset : bottomSafeEdge - nodeTopY;
+  const dockHeight = protectCard
+    ? Math.min(compactHeight, Math.max(176, Math.floor(available - grabHeight)))
+    : compactHeight;
   const preferredTop = belowTop + Math.min(6, Math.max(0, roomBelow - estimatedDockH));
-  const clampedTop = input.allowCardOverlap
-    ? Math.min(preferredTop, Math.max(16, bottomSafeEdge - compactHeight))
+  const clampedTop = useTop ? topInset : input.allowCardOverlap
+    ? Math.min(preferredTop, Math.max(16, bottomSafeEdge - dockHeight))
     : preferredTop;
+  const maxHeight = Math.max(0, bottomSafeEdge - clampedTop);
   const spaceAboveDock = clampedTop - 12;
   const spaceBelowDock = stageH - (clampedTop + estimatedDockH) - 16;
   const popoverDirection: 'up' | 'down' =
@@ -127,7 +137,7 @@ export function computeDockAnchor(input: DockAnchorInput): DockAnchor {
   const availablePopoverSpace = popoverDirection === 'up' ? spaceAboveDock : spaceBelowDock;
   const popoverMaxHeight = Math.max(148, Math.min(280, Math.floor(availablePopoverSpace - 14)));
   return {
-    placement: 'bottom',
+    placement: useTop ? 'top' : 'bottom',
     panUp,
     fitBottom: roomBelow + panUp < estimatedDockH ? fitBottom : undefined,
     needsRoom: !input.allowCardOverlap && roomBelow < compactHeight && (panUp > 0 || viewport.zoom > 0.08),
@@ -137,7 +147,7 @@ export function computeDockAnchor(input: DockAnchorInput): DockAnchor {
       top: `${Math.round(clampedTop)}px`,
       bottom: 'auto',
       transform: 'translateX(-50%)',
-      '--otv-dock-max-h': `${Math.max(0, bottomSafeEdge - clampedTop)}px`,
+      '--otv-dock-max-h': `${useTop ? Math.min(dockHeight, maxHeight) : maxHeight}px`,
       '--otv-dock-popover-max-h': `${popoverMaxHeight}px`,
     } as CSSProperties,
   };
