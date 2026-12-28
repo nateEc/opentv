@@ -1,6 +1,7 @@
+import { cloneConnections } from './clone-connections.ts';
 import { visitCanvasMedia } from './canvas-assets.ts';
 import { copyFile, link, mkdir, rm, readdir, readFile, realpath, stat, inLibrary } from './project-files.ts';
-import { compression, compressedStream } from './archive-output.ts';
+import { archivedEntityPath, compression, compressedStream } from './archive-output.ts';
 import { isWorkflowSource } from '../../shared/media-refs.ts';
 import { BRAND } from '../../shared/brand.ts';
 import type { ZipFile } from 'yauzl';
@@ -370,10 +371,9 @@ async function projectArchive(
   if (project.coverAssetPath && isSafeRelativeAssetPath(project.coverAssetPath)) {
     referencedPaths.add(project.coverAssetPath);
   }
-  for (const entity of project.entities ?? []) {
-    if (entity.refAssetPath && isSafeRelativeAssetPath(entity.refAssetPath)) {
-      referencedPaths.add(entity.refAssetPath);
-    }
+  for (const entity of mode === 'lightweight' ? project.entities ?? [] : []) {
+    const refPath = await archivedEntityPath(store, projectId, entity.refAssetPath);
+    if (refPath) referencedPaths.add(refPath);
   }
 
   for (const rel of canvasRelFiles) {
@@ -849,20 +849,10 @@ async function importCanvas(
     for (const key of ['lastJobId', 'videoOrderCheck', 'errorMessage']) delete cloned.data[key];
     return { ...cloned, id: newId };
   });
-  const remappedEdges = sourceCanvas.edges
-    .filter((edge) => idMap.has(edge.source) && idMap.has(edge.target))
-    .map((edge) => ({
-      ...structuredClone(edge),
-      id: `edge-${randomUUID().slice(0, 8)}`,
-      source: idMap.get(edge.source)!,
-      target: idMap.get(edge.target)!,
-      animated: false,
-    }));
-
   return store.createCanvas(projectId, {
     name: opts.name?.trim() || sourceCanvas.name || parsedMeta.name || (await store.creationNames(opts.locale)).template,
     nodes: remappedNodes,
-    edges: remappedEdges,
+    ...cloneConnections(sourceCanvas, idMap),
     agentSource: opts.agentSource,
   });
 }
