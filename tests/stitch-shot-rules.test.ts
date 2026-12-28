@@ -7,7 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { canvasSources, matchStitchAssets, resolveStitchShots, scheduleVoices, stitchSources } from '../shared/stitch-sources.ts';
 import type { AssetRef, CanvasDocument } from '../shared/types.ts';
-import { ffmpegMedia, type StitchAudioInput } from '../server/media/ffmpeg.ts';
+import { alignSequentialAudioTracks, ffmpegMedia, type StitchAudioInput } from '../server/media/ffmpeg.ts';
 import { cloneCanvasGraph } from '../server/projects/clone-canvas-graph.ts';
 import { exportProjectZip, importCanvasFromZip } from '../server/projects/archive.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
@@ -144,7 +144,7 @@ function audible(pcm: Buffer, start: number) {
 
 test('rendered voiceovers follow cuts without moving background tracks or explicit standalone files', async t => {
   const { server, canvas, project, media } = await fixture(t, true);
-  for (const id of ['B5', 'D10', 'G4', 'P7', 'M-02', 'M-05a', 'M-06a', 'M-12', 'E12', 'E17']) {
+  for (const id of ['B5', 'D10', 'G4', 'P7', 'M-02', 'M-05a', 'M-06a', 'M-08a', 'M-08b', 'M-12', 'E12', 'E17']) {
     const row = stitchCases.find(r => r.id === id)!;
     const { doc, body } = stitchCase(row, canvas, media);
     const actual = await renderCase(server, doc, body, project.rootDir, row.clips);
@@ -196,30 +196,41 @@ test('shared and template bundles keep shot links, captions and voices in anothe
   }
 });
 
-test('voices without a clip work around tied voices unless that would cut a recording short', () => {
+test('voices keep their connection order unless another plan saves every recording', () => {
   const cuts = [0, 1, 2, 3];
-  const plan = (voices: Array<{ durationSec: number; clipIndex?: number }>) => [...scheduleVoices(voices, cuts, 4).entries()]
-    .sort(([a], [b]) => voices.indexOf(a) - voices.indexOf(b)).map(([, start]) => Number(start.toFixed(3)));
+  const plan = (voices: Array<{ durationSec: number; clipIndex?: number }>, ends = 4) => {
+    const starts = scheduleVoices(voices, cuts.slice(0, ends), ends);
+    return voices.map(voice => Number(starts.get(voice)!.toFixed(3)));
+  };
   const short = { durationSec: 0.3 };
   assert.deepEqual(plan([{ ...short }, { ...short }, { ...short }]), [0, 1, 2]);
   assert.deepEqual(plan([{ durationSec: 1.5 }, { ...short }]), [0, 1.5]);
+  // Tied voices swap places to follow the cuts. Overflow dialogue still comes last.
+  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short, clipIndex: 0 }, { ...short }], 2), [1, 0, 1.5]);
+  // Nothing fits after the last cut, so standalone voices take earlier gaps.
   assert.deepEqual(plan([{ ...short, clipIndex: 3 }, { ...short }, { ...short }]), [3, 0, 1]);
-  assert.deepEqual(plan([{ durationSec: 1.5 }, { ...short, clipIndex: 1 }]), [2, 1]);
-  assert.deepEqual(plan([{ ...short, clipIndex: 2 }, { durationSec: 1.5, clipIndex: 1 }]), [2.5, 1]);
-  assert.deepEqual(plan([...cuts.map(clipIndex => ({ ...short, clipIndex })), { ...short }]), [0, 1, 2, 3, 0.5]);
-  // A cut near the end must not cost a recording that fits an earlier gap.
   assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short }, { durationSec: 2.5 }]), [1, 0, 1.3]);
-  assert.deepEqual(plan([{ ...short, clipIndex: 2 }, { durationSec: 1.4 }, { durationSec: 1.4 }, { durationSec: 0.4 }]),
-    [2.8, 0, 1.4, 3.1]);
-  // An overfull video keeps as much narration as it can, and leaves tied voices alone when that gains nothing.
-  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { durationSec: 5 }]), [5, 0]);
-  assert.deepEqual(plan([{ durationSec: 1.5, clipIndex: 3 }, { ...short }]), [3, 0]);
+  // A tied voice moves later only when that saves every recording.
+  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { durationSec: 2.4 }], 3), [2.4, 0]);
+  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { durationSec: 3.2 }], 3), [1, 2]);
+});
+
+test('surplus sound effects follow connection order when tied voices are reordered', async () => {
+  const clips = [{ path: 'a.mp4', durationSec: 1 }, { path: 'b.mp4', durationSec: 1 }];
+  const tracks = await alignSequentialAudioTracks(clips, [
+    { path: 'missing-b.wav', role: 'voiceover', clipIndex: 1 },
+    ...['1', '2', '3'].map(name => ({ path: name + '.wav', role: 'sfx' as const })),
+    { path: 'missing-a.wav', role: 'voiceover', clipIndex: 0 },
+  ]);
+  // Unreadable voices count as three seconds, so the third effect waits for the first connected voice.
+  assert.deepEqual(tracks.map(track => track.startSec), [3, 0, 1, 4, 0]);
 });
 
 test('rendered template and ZIP copies keep captions and voices after shots are removed or reordered', async t => {
-  // E22 and E25 have a long standalone voice X. It fits beside voice B only in one gap, or before it.
-  for (const id of ['D2', 'D3', 'E15', 'E16', 'E18', 'E19', 'E20', 'E21', 'E22', 'E23', 'E24', 'E25', 'E26', 'E27']) {
-    const { server, project, canvas, media } = await fixture(t, true, { E22: 1.5, E25: 2.4 }[id]);
+  // A long standalone voice X fits after B in E22, only before it in E25, and nowhere in E30.
+  for (const id of ['D2', 'D3', 'M-08a', 'M-08b', 'E15', 'E16', 'E18', 'E19', 'E20', 'E21', 'E22', 'E23', 'E24', 'E25', 'E26', 'E27',
+    'E28', 'E29', 'E30']) {
+    const { server, project, canvas, media } = await fixture(t, true, { E22: 1.5, E25: 2.4, E30: 3.2 }[id]);
     const { store, templateStore } = server;
     const row = stitchCases.find(r => r.id === id)!;
     const { doc, body } = stitchCase(row, canvas, media);

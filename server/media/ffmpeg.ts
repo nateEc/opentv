@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from '../projects/project-files.ts';
 import { publishStitch, sidecarMetadata, SubtitleRestoreError } from './stitch-output.ts';
 import { renderCaptions } from './appkit-captions.ts';
-import { scheduleVoices } from '../../shared/stitch-sources.ts';
+import { scheduleVoices, sequenceVoices } from '../../shared/stitch-sources.ts';
 import { incomingTransition, transitionDurationSec } from '../../shared/editor-transition.ts';
 import type { ShotCaption, SubtitleStyleKind } from '../../shared/editor-subtitle.ts';
 import { editorAss } from './editor-captions.ts';
@@ -997,6 +997,7 @@ export async function alignSequentialAudioTracks(
     voices.push({ track, durationSec, clipIndex: track.clipIndex });
   }
   const starts = scheduleVoices(voices, clipStartTimes, cursor);
+  const connected = sequenceVoices(voices, clipStartTimes);
   let nextVoiceoverSec = 0;
   let sfxIdx = 0;
   const aligned: StitchAudioInput[] = [];
@@ -1032,7 +1033,8 @@ export async function alignSequentialAudioTracks(
 
     const voice = voices.find(item => item.track === track)!;
     const startSec = starts.get(voice)!;
-    nextVoiceoverSec = Math.max(nextVoiceoverSec, startSec + Math.max(0.5, voice.durationSec));
+    // Surplus sound effects follow connection order, wherever the voices end up.
+    nextVoiceoverSec = connected.get(voice)! + Math.max(0.5, voice.durationSec);
     aligned.push({
       ...track,
       startSec: Number(startSec.toFixed(3)),

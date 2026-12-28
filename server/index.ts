@@ -1822,7 +1822,16 @@ export async function createServer(
           });
         }
         signal?.throwIfAborted();
-        absAudios = await ffmpegMedia.alignSequentialAudioTracks(absClips, rawAudios, signal);
+        // Sequential alignment advances a shared voice cursor. Sort only indexed voice slots,
+        // leaving explicit standalone files, music and sound effects in their original places.
+        const indexedVoice = (track: StitchAudioInput) => track.role === 'voiceover' && track.clipIndex !== undefined;
+        const voices = rawAudios.filter(indexedVoice).sort((a, b) => a.clipIndex! - b.clipIndex!);
+        let nextVoice = 0;
+        absAudios = await ffmpegMedia.alignSequentialAudioTracks(
+          absClips,
+          rawAudios.map(track => indexedVoice(track) ? voices[nextVoice++] : track),
+          signal,
+        );
       }
 
       signal?.throwIfAborted();

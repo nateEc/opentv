@@ -206,7 +206,7 @@ function resolveEditorShots(
     if (id && !clipIndex.has(id)) clipIndex.set(id, index);
   });
 
-  // Only a direct editor edge supplies a position for a detached shot.
+  // Only a direct editor edge supplies a position for a detached shot, and only for a clip no other shot claims.
   const hasVisual = (shot: ScriptShot) => shot.videoNodeId || shot.imageNodeId;
   const matched = new Map<number, ScriptShot>();
   const bind = (shot: ScriptShot, position?: number) => {
@@ -218,7 +218,7 @@ function resolveEditorShots(
     }
   };
   if (connectedShots.length) {
-    connectedShots.forEach(bind);
+    for (const detached of [undefined, true]) connectedShots.forEach((shot, i) => { if (shot.visualBindingDetached === detached) bind(shot, i); });
   } else {
     const visualIds = new Set(canvas.nodes.filter(n => n.type === 'image' || n.type === 'video').map(n => n.id));
     const children = new Map<string, string[]>();
