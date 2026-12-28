@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { constants, createReadStream } from 'node:fs';
 import path from 'node:path';
 import { runCommand } from '../child-processes.ts';
-import { link, lstat, rename, unlink } from '../projects/project-files.ts';
+import { copyFile, link, lstat, mkdtemp, rename, unlink } from '../projects/project-files.ts';
 
 const key = 'opentv_srt_v1';
 
@@ -40,10 +40,26 @@ async function generatedSidecar(movie: string, srt: string, ffprobe?: string, si
 // Leave the original file in staging if both the movie write and rollback failed.
 export class SubtitleRestoreError extends AggregateError {}
 
-// Unlike rename, link atomically refuses an occupied destination. Drop the
-// staging name afterwards so the original again has a single link.
+// An editor can write through an open handle even after our last fingerprint.
+// Move the original inode out of staging so those writes remain recoverable.
+async function keepSubtitle(source: string) {
+  const recovery = await mkdtemp(path.join(path.dirname(path.dirname(source)), '.opentv-recovery-'));
+  await rename(source, path.join(recovery, path.basename(source)));
+}
+
+// Both paths refuse an occupied destination. Only a hard link keeps an
+// editor's open handle attached to the restored file.
 async function restoreSubtitle(source: string, destination: string) {
-  await link(source, destination);
+  try {
+    await link(source, destination);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!code || !['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EPERM', 'EACCES', 'EMLINK'].includes(code)) throw error;
+    if (!(await lstat(source)).isFile()) throw error;
+    await copyFile(source, destination, constants.COPYFILE_EXCL);
+    await keepSubtitle(source);
+    return;
+  }
   await unlink(source);
 }
 
@@ -66,7 +82,7 @@ const publishing = new Map<string, Promise<void>>();
 
 export async function publishStitch(
   stagedMovie: string, outputPath: string, stagedSrt: string | undefined, ffprobe?: string, signal?: AbortSignal,
-): Promise<void> {
+): Promise<'keep-staging' | void> {
   const id = path.resolve(outputPath).toLowerCase();
   const pending = publishing.get(id);
   const { promise, resolve } = Promise.withResolvers<void>();
@@ -109,6 +125,23 @@ export async function publishStitch(
         throw new SubtitleRestoreError([error, restoreError], 'Could not restore subtitles from staging');
       }
       throw error;
+    }
+    if (retire) {
+      // The movie is committed. A failed check or a competing save must
+      // preserve the backup without rolling back the successful export.
+      try {
+        if (await fingerprint(backup) !== retire) {
+          await restoreSubtitle(backup, srt);
+          return;
+        }
+      } catch {
+        // fail-open: the movie is already published and we retain the original for recovery below.
+      }
+      try {
+        await keepSubtitle(backup);
+      } catch {
+        return 'keep-staging';
+      }
     }
   } finally {
     resolve();
