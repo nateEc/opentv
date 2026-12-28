@@ -25,7 +25,7 @@ import { inLibrary, projectFiles } from './project-files.ts';
 import type { ProjectAccess } from './source-access.ts';
 export { writeJsonAtomic } from './project-files.ts';
 import { buildAssetUrl, isExternalAssetUrl, isSubtitlePath } from '../../shared/asset-urls.ts';
-import { canvasPortMode } from '../../shared/canvas-ports.ts';
+import { canvasPortMode, withVisualBrief } from '../../shared/canvas-ports.ts';
 import { OFFICIAL_MATERIAL_PRESETS } from '../../shared/material-presets.ts';
 import { lipsyncConflictIssue, NodeValidationError } from '../../shared/node-validation.ts';
 import type {
@@ -1223,7 +1223,7 @@ export class ProjectStore {
         ...(patch.height !== undefined ? { height: patch.height } : {}),
         data: {
           ...existing.data,
-          ...(patch.data ?? {}),
+          ...withVisualBrief(existing.type, existing.data, patch.data ?? {}),
         },
       };
 

@@ -387,7 +387,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   height?: number;
   presets?: NodeStylePresets;
   scriptShots?: ScriptShot[];
-  scriptTextOrigin?: { generationPrompt?: string; cachedManualOutput?: string };
+  visualBrief?: boolean; // The prompt of a manual storyboard describes its images. See withVisualBrief.
   adaptContinuity?: {
     assetId: string;
     status: 'observed' | 'unavailable';

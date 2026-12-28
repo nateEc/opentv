@@ -1,4 +1,4 @@
-import type { CanvasEdge, CanvasNode, NodeType } from './types.ts';
+import type { CanvasEdge, CanvasNode, CanvasNodeData, NodeType } from './types.ts';
 import { inferModeFromModelId } from './model-capabilities.ts';
 import {
   NODE_CONNECTION_WHITELIST,
@@ -439,4 +439,17 @@ export function resolveConnectionPlan(
     resolvedTargetHandle,
     replaceEdgeIds,
   };
+}
+
+export const isManualStoryboard = ({ mode, scriptShots }: CanvasNodeData) => mode === 'manual' && Boolean(scriptShots?.length);
+
+/**
+ * A script keeps its generation idea and its visual brief in the same prompt field. Editing the prompt of a
+ * manual storyboard makes it the brief, and leaving manual mode ends that.
+ */
+export function withVisualBrief(type: NodeType, data: CanvasNodeData, patch: Partial<CanvasNodeData>): Partial<CanvasNodeData> {
+  if (type !== 'script') return patch;
+  if (!isManualStoryboard({ ...data, ...patch })) return data.visualBrief ? { ...patch, visualBrief: undefined } : patch;
+  if (patch.scriptShots || patch.prompt === undefined || patch.prompt === data.prompt) return patch;
+  return { ...patch, visualBrief: true };
 }
