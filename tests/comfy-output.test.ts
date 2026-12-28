@@ -548,6 +548,7 @@ it('writes a batch with a left out movie to new files only', async t => {
   await writeFile(second, gif); // another program
   await assert.rejects(last);
   assert.deepEqual(await readFile(second), gif);
+  await assert.rejects(readFile(target), { code: 'ENOENT' }); // the first file is taken back
 });
 
 it('saves both pictures when an extra movie shares its name with a sidecar', async t => {

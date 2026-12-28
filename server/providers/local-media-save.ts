@@ -2,7 +2,7 @@ import { constants, type Stats } from 'node:fs';
 import { access, chmod, readlink, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from '../projects/project-files.ts';
+import { copyFile, link, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from '../projects/project-files.ts';
 import { assertActiveLibrary } from '../projects/library-scope.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
 import type { MediaGenerationResult } from './store.ts';
@@ -269,7 +269,11 @@ async function publish(outputs: Destination[]) {
           await beforeRename();
           await updateExisting(file, file.previous, file.backup, undo);
         } else {
-          await renameWithRetry(file.next, file.target, { ...check, beforeRename });
+          if (file.onlyNew) {
+            await beforeRename();
+            await link(file.next, file.target); // Unlike a rename, this fails if another process has just written the file.
+            await rm(file.next); // The undo below cannot rename a file onto its own second link.
+          } else await renameWithRetry(file.next, file.target, { ...check, beforeRename });
           undo.push(() => undoNewFile(file, file.next, file.staged));
         }
       }
