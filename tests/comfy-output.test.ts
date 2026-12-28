@@ -9,6 +9,7 @@ import { gzipSync } from 'node:zlib';
 import { it, beforeEach, type TestContext } from 'node:test';
 import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
 import { makeValidPng, VALID_MP3_BUFFER, VALID_MP4_BUFFER } from './fixtures/media.ts';
+import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { generateLocalImage, generateLocalVideo } from '../server/providers/local-video.ts';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 import { formatUserError } from '../web/src/utils/errorDisplay.ts';
@@ -401,9 +402,9 @@ async function mixedImageBatch(t: TestContext, engine: string, type: string, mid
   const dir = await mkdtemp(join(tmpdir(), 'mixed-output-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const paths = ['frame.png', 'frame-2.png', 'frame-3.png'].slice(0, count).map(name => join(dir, name));
-  const numbered = middle[0].startsWith('frame_');
-  const first: Candidate = [numbered ? 'frame_00001.png' : 'first.png', makeValidPng(21), 'image/png', 200, type];
-  const last: Candidate = [numbered ? 'frame_00003.png' : 'last.png', makeValidPng(42), 'image/png', 200, type];
+  const numbered = /[2２]\.gif$/.test(middle[0]);
+  const first: Candidate = [numbered ? middle[0].replace(/[2２]\.gif/, digit => digit[0] === '2' ? '1.png' : '１.png') : 'first.png', makeValidPng(21), 'image/png', 200, type];
+  const last: Candidate = [numbered ? middle[0].replace(/[2２]\.gif/, digit => digit[0] === '2' ? '3.png' : '３.png') : 'last.png', makeValidPng(42), 'image/png', 200, type];
   const other: Candidate = type === 'output'
     ? ['preview.png', makeValidPng(99), 'image/png', 200, 'temp']
     : ['expired.png', Buffer.alloc(0), undefined, 404, 'output'];
@@ -486,6 +487,7 @@ zeroedMovie.fill(0, zeroedMovie.indexOf('mdat') + 4);
 for (const engine of ['comfyui', 'freevideo']) {
   for (const [name, [filename, body, mime, format]] of Object.entries({
     'a movie in a numbered series': ['frame_00002.gif', VALID_MP4_BUFFER, 'video/mp4', 'video/h264-mp4'],
+    'a movie in a series with fullwidth numbers': ['img２.gif', VALID_MP4_BUFFER, 'video/mp4', 'video/h264-mp4'],
     'a movie labelled as a GIF in the history': ['middle.gif', VALID_MP4_BUFFER, 'video/mp4', 'image/gif'],
     'a movie labelled as a GIF by the server': ['middle.gif', VALID_MP4_BUFFER, 'image/gif', undefined],
     'a movie without pictures': ['middle.gif', zeroedMovie, 'video/mp4', 'video/h264-mp4'],
@@ -505,6 +507,25 @@ for (const engine of ['comfyui', 'freevideo']) {
     });
   }
 }
+
+it('saves both pictures when an extra movie shares its name with a sidecar', async t => {
+  const frames = [makeValidPng(1), makeValidPng(2)];
+  const result = await generateLocalImage(await workflow(t, [
+    ['first.png', frames[0], 'image/png'], ['clip.gif', VALID_MP4_BUFFER, 'video/mp4', 200, 'output', 'video/h264-mp4'],
+    ['clip.json', Buffer.from('{}'), 'application/json'], ['last.png', frames[1], 'image/png'],
+  ]));
+  assert.deepEqual(result.outputs.map(output => output.buffer), frames);
+});
+
+it('keeps the slot of a movie that cannot be checked without FFprobe', async t => {
+  const tools = await resolveMediaBinaries(); // the shared cached result
+  const { ffprobe } = tools;
+  t.after(() => { tools.ffprobe = ffprobe; });
+  tools.ffprobe = undefined;
+  await assert.rejects(generateLocalImage(await workflow(t, [
+    ['first.png', png], ['clip.gif', VALID_MP4_BUFFER, 'video/mp4', 200, 'output', 'video/h264-mp4'], ['last.png', png],
+  ])), { code: 'LOCAL_OUTPUT_INVALID' });
+});
 
 it('uses a complete preview batch when all saved images fail and previews include sidecars', async t => {
   const frames = [makeValidPng(1), makeValidPng(2)];
