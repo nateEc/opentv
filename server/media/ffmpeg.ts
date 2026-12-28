@@ -627,7 +627,11 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 
       const requested = trimSourceDur !== undefined ? trimSourceDur / speed
         : clip.durationSec && clip.durationSec > 0 ? clip.durationSec : undefined;
-      const available = (probe.videoDurationSec ?? probe.durationSec) + (probe.videoStartSec ?? 0) - Math.max(0, clip.trimStartSec ?? 0);
+      const useOriginalAudio = keepClipAudio && probe.hasAudio && clip.muted !== true;
+      // A trim can keep sound past the last frame, which then stays on screen. Transitions cut at the picture.
+      const end = trimSourceDur !== undefined && useOriginalAudio && !hasTransitions ? probe.durationSec
+        : (probe.videoDurationSec ?? probe.durationSec) + (probe.videoStartSec ?? 0);
+      const available = end - Math.max(0, clip.trimStartSec ?? 0);
       let seconds = Math.min(Math.max(0, available) / speed, requested ?? Infinity);
       let frames: number | undefined;
       if (trimSourceDur !== undefined && seconds > 0) {
@@ -638,7 +642,6 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         seconds = frames / fps;
       }
       const vf = buildClipVideoFilter(clip, width, height, fps, speed, frames);
-      const useOriginalAudio = keepClipAudio && probe.hasAudio && clip.muted !== true;
       if (!useOriginalAudio) {
         const silentDur = frames ? seconds : Math.max(0.5, requested ?? (probe.durationSec || 5) / speed);
         args.push('-f', 'lavfi', '-t', String(silentDur), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
@@ -675,20 +678,8 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         if (!frames) args.push('-shortest');
       }
 
-      args.push(
-        ...videoArgs,
-        '-pix_fmt',
-        'yuv420p',
-        '-c:a',
-        'aac',
-        '-b:a',
-        '192k',
-        '-ar',
-        '44100',
-        '-ac',
-        '2',
-        segPath,
-      );
+      args.push(...videoArgs, '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', '192k', '-ar', '44100', '-ac', '2', segPath);
 
       await encode(args);
       normalizedPaths.push(segPath);

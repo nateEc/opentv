@@ -206,6 +206,21 @@ test('clip audio and transitions stay aligned with the picture',
       }
     });
 
+    await t.test('selected sound past the last frame is kept, and the next clip starts after it', async () => {
+      for (const tail of [0.125, 0.5, 2]) {
+        const input = await source(`tail-${tail}`, 1, 1 + tail);
+        const { durationSec } = await probeMedia(input);
+        const { frames, peak, outputPath } = await render(`tail-${tail}-export`, {
+          clips: [{ path: input, trimStartSec: 0, trimEndSec: durationSec }, { path: full, muted: true, trimEndSec: 1 }],
+        });
+        assert.ok(peak(1.02, 1 + tail - 0.02) > 1000, `the ${tail}s of sound after the picture must play`);
+        assert.ok(peak(1 + tail + 0.1, 1.9 + tail) < 50);
+        assert.ok(Math.abs(frames - Math.round((2 + tail) * fps)) <= 1, `${frames} frames`);
+        const { durationSec: exported } = await probeMedia(outputPath);
+        assert.ok(Math.abs(exported - 2 - tail) <= 2 / fps, `${exported}s`);
+      }
+    });
+
     await t.test('a trim past the end of the sound still mixes', async () => {
       const clips = [{ path: short, trimStartSec: 1.5, trimEndSec: 3, durationSec: 1.5 }];
       const plain = await render('trim-past-sound', { clips });
