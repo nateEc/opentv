@@ -1,18 +1,19 @@
 import { detectLocalVideoEngine, parseLocalVideoNotes, type LocalVideoEngine } from '../../shared/local-video-engine.ts';
 import { h3ReferenceImages, probeH3cWeights, readH3Output, resolveH3cExecutable, writeH3Input } from './h3-cli.ts';
 import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './local-image.ts';
-import { readLocalImageOutputs } from './local-image-output.ts';
+import { downloadLocalImage, readLocalImageOutputs } from './local-image-output.ts';
 import { withComfyPromptCancellation } from './comfy-cancel.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
 import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, type PreparedImageWorkflow } from './comfy-workflow.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { probeComfyVideo, localModelCount } from './local-probe.ts';
-import { readLocalVideoDownload, readVideoItems } from './local-video-output.ts';
+import { fetchLocalOutput } from './local-output-download.ts';
+import { readDirectVideoOutputs, readLocalVideoDownload, type LocalVideoJob } from './local-video-output.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopAndCloseChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync } from 'node:fs';
-import { bundledH3, bundledMediaEnv, computeH3cDimensions, hasBundledH3, verifyBundledH3 } from './h3-runtime.ts';
+import { bundledH3, bundledMediaEnv, computeH3cDimensions, hasBundledH3, scaleLocalDimensions, verifyBundledH3 } from './h3-runtime.ts';
 import { receiptPath, verifiedWeights } from '../../scripts/local-h3/weights.mjs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import {
@@ -36,12 +37,14 @@ import {
 import {
   type ComfyHistoryOutputItem,
   readComfyPromptResponse,
+  readComfyUploadName,
   comfyPromptNodeLabel,
   extractComfyOutputs,
   collectComfyOutputs,
   readComfyHistoryEntry,
 } from './comfy-output.ts';
 import { localVideoJobState } from './local-video-job.ts';
+import { localImageInput } from './local-image-format.ts';
 import { buildLocalVideoModels, builtInVideoInputs } from './local-video-models.ts';
 export { buildH3NcnnArgs, computeH3NcnnDimensions, hasH3NcnnWeights, resolveH3NcnnConfig };
 export { DEFAULT_TELA_URL, isTelaEndpointUrl, pickTelaCheckpointId, validateHttpEndpointUrl };
@@ -60,6 +63,7 @@ export interface LocalMediaOutput {
 }
 
 export interface LocalVideoGenerationOptions {
+  deferCleanup?: (cleanup: () => Promise<void>) => void;
   mode?: string;
   beforeDispatch?: () => Promise<void>;
   baseUrl?: string;
@@ -281,21 +285,7 @@ function computeDimensions(
   resolution?: string, multiple: 16 | 32 = 16,
 ): { width: number; height: number } {
   const shortSide = resolution === '480p' ? 480 : resolution === '1080p' ? 1080 : 720;
-  const round = (n: number) => Math.max(256, Math.round(n / multiple) * multiple);
-
-  switch (aspectRatio) {
-    case '9:16':
-      return { width: round(shortSide), height: round((shortSide * 16) / 9) };
-    case '1:1':
-      return { width: round(shortSide), height: round(shortSide) };
-    case '4:3':
-      return { width: round((shortSide * 4) / 3), height: round(shortSide) };
-    case '3:4':
-      return { width: round(shortSide), height: round((shortSide * 4) / 3) };
-    case '16:9':
-    default:
-      return { width: round((shortSide * 16) / 9), height: round(shortSide) };
-  }
+  return scaleLocalDimensions(aspectRatio, shortSide, multiple);
 }
 
 async function resolveInputMedia(
@@ -304,42 +294,27 @@ async function resolveInputMedia(
   signal?: AbortSignal,
 ): Promise<{ buffer: Buffer; filename: string; mimeType: string }> {
   if (Buffer.isBuffer(input)) {
-    return { buffer: input, filename: fallbackName, mimeType: 'image/png' };
+    return localImageInput(input, fallbackName);
   }
   const trimmed = input.trim();
   if (trimmed.startsWith('data:')) {
     const match = /^data:([^;,]+);base64,(.+)$/i.exec(trimmed);
     if (!match) throw new Error('Invalid data URL for local video input media');
-    const mimeType = match[1];
-    const ext = mimeType.includes('jpeg') || mimeType.includes('jpg') ? 'jpg' : mimeType.includes('webp') ? 'webp' : 'png';
-    return {
-      buffer: Buffer.from(match[2], 'base64'),
-      filename: `${path.parse(fallbackName).name}.${ext}`,
-      mimeType,
-    };
+    return localImageInput(Buffer.from(match[2], 'base64'), fallbackName, match[1]);
   }
   if (/^https?:\/\//i.test(trimmed)) {
     const res = await fetch(trimmed, { signal: withTimeout(signal, 30_000) });
     if (!res.ok) throw localResponseError(res.status, `Failed to fetch input media (${res.status}): ${trimmed}`, 'input');
-    const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png';
-    return {
-      buffer: Buffer.from(await res.arrayBuffer()),
-      filename: fallbackName,
-      mimeType,
-    };
+    const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim();
+    return localImageInput(Buffer.from(await res.arrayBuffer()), fallbackName, mimeType);
   }
   // Local file path
   const buf = await readFile(trimmed).catch(localFileFailure('input'));
-  const ext = path.extname(trimmed).toLowerCase();
-  const mimeType = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
-  return {
-    buffer: buf,
-    filename: path.basename(trimmed) || fallbackName,
-    mimeType,
-  };
+  return localImageInput(buf, path.basename(trimmed) || fallbackName);
 }
 
 async function uploadComfyImage(
+  kind: 'image' | 'video',
   baseUrl: string,
   apiKey: string | undefined,
   media: string | Buffer,
@@ -359,15 +334,11 @@ async function uploadComfyImage(
     body: form,
     signal: withTimeout(signal, 60_000),
   });
-  if (!res.ok) {
-    await res.body?.cancel();
-    throw localResponseError(res.status, `ComfyUI /upload/image failed (HTTP ${res.status})`, 'input');
-  }
-  const json = (await res.json().catch(() => null)) as { name?: string; subfolder?: string } | null;
-  if (!json?.name) {
-    throw new Error('ComfyUI /upload/image returned no filename');
-  }
-  return json.subfolder ? `${json.subfolder}/${json.name}` : json.name;
+  const name = await readComfyUploadName(res);
+  if (name) return name;
+  if (kind === 'image') throw new LocalImageError('backend_response');
+  const { LocalVideoError } = await import('./local-video-preflight.ts');
+  throw new LocalVideoError('response');
 }
 
 function workflowSpec(kind: 'image' | 'edit' | 'video', env: NodeJS.ProcessEnv = process.env) {
@@ -530,17 +501,12 @@ async function runComfyPromptAndDownload(opts: {
       type: item.type || 'output',
     });
     const sourceUrl = `${opts.baseUrl}/view?${qs.toString()}`;
-    const viewRes = await fetch(sourceUrl, {
+    const response = await fetchLocalOutput(sourceUrl, {
       method: 'GET',
       headers: buildAuthHeaders(opts.apiKey),
       signal: withTimeout(opts.signal, 120_000),
     });
-    if (!viewRes.ok) {
-      await viewRes.body?.cancel();
-      throw localResponseError(viewRes.status, `Failed to download local output (HTTP ${viewRes.status})`, 'output');
-    }
-    const header = viewRes.headers.get('content-type');
-    return { buffer: Buffer.from(await viewRes.arrayBuffer()), header, sourceUrl };
+    return { response, sourceUrl };
   });
   await opts.onProgress?.('Local generation complete');
   return { outputs, predictionId: promptId };
@@ -582,51 +548,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
     body: JSON.stringify(payload),
     signal: withTimeout(opts.signal, 60_000),
   });
-  let job = (await createRes.json()) as {
-    id?: string;
-    status?: unknown;
-    url?: string;
-    video_url?: string;
-    output_url?: string;
-    outputs?: string[];
-    data?: Array<{ url?: string; b64_json?: string }>;
-    error?: unknown;
-  };
-
-  const extractDirectOutput = async (
-    body: typeof job,
-  ): Promise<LocalMediaOutput[] | null> => {
-    const videos = readVideoItems(body.data);
-    if (videos.length) {
-      const outs: LocalMediaOutput[] = [];
-      for (const video of videos) {
-        if (typeof video === 'string') {
-          const resolvedUrl = new URL(video, `${baseUrl}/`).toString();
-          const dl = await fetch(resolvedUrl, {
-            headers: buildAuthHeaders(opts.apiKey),
-            signal: withTimeout(opts.signal, 120_000),
-          });
-          if (!dl.ok) throw localResponseError(dl.status, `Failed to download SGLang video (${dl.status})`, 'output');
-          outs.push(await readLocalVideoDownload(dl, resolvedUrl));
-        } else {
-          outs.push(video);
-        }
-      }
-      return outs;
-    }
-
-    const singleUrl = body.url || body.video_url || body.output_url || body.outputs?.[0];
-    if (singleUrl) {
-      const resolvedUrl = new URL(singleUrl, `${baseUrl}/`).toString();
-      const dl = await fetch(resolvedUrl, {
-        headers: buildAuthHeaders(opts.apiKey),
-        signal: withTimeout(opts.signal, 120_000),
-      });
-      if (!dl.ok) throw localResponseError(dl.status, `Failed to download SGLang video (${dl.status})`, 'output');
-      return [await readLocalVideoDownload(dl, resolvedUrl)];
-    }
-    return null;
-  };
+  let job = (await createRes.json()) as LocalVideoJob;
 
   const jobId = job.id;
   let phase: 'submit' | 'poll' = 'submit';
@@ -640,7 +562,10 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
 
     const state = localVideoJobState('SGLang', job.status, phase);
     if (state !== 'pending') {
-      const outputs = await extractDirectOutput(job);
+      const outputs = await readDirectVideoOutputs(job, 'SGLang', baseUrl, opts.signal, (url, sameOrigin) => fetchLocalOutput(url, {
+        headers: buildAuthHeaders(sameOrigin ? opts.apiKey : undefined),
+        signal: withTimeout(opts.signal, 120_000),
+      }));
       if (outputs) {
         return { outputs, predictionId: jobId };
       }
@@ -651,7 +576,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
     if (state === 'completed') {
       // OpenAI Videos API fallback: GET /v1/videos/{id}/content
       const contentUrl = `${videosUrl}/${encodeURIComponent(jobId)}/content`;
-      const contentRes = await fetch(contentUrl, {
+      const contentRes = await fetchLocalOutput(contentUrl, {
         method: 'GET',
         headers: buildAuthHeaders(opts.apiKey),
         signal: withTimeout(opts.signal, 120_000),
@@ -660,7 +585,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
         throw localResponseError(contentRes.status, `SGLang video content download failed (HTTP ${contentRes.status})`, 'output');
       }
       return {
-        outputs: [await readLocalVideoDownload(contentRes, contentUrl)],
+        outputs: [await readLocalVideoDownload(contentRes, contentUrl, opts.signal)],
         predictionId: jobId,
       };
     }
@@ -827,12 +752,7 @@ export async function generateLocalVideo(
   if (engine === 'sglang') return generateViaSglangVideo(opts);
   if (engine === 'tela') {
     const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution, 32);
-    return generateViaTelaVideo({
-      ...opts,
-      width,
-      height,
-      resolveMedia: resolveInputMedia,
-    });
+    return generateViaTelaVideo({ ...opts, width, height, resolveMedia: resolveInputMedia });
   }
 
   // ComfyUI / FreeVideo adapter
@@ -859,16 +779,16 @@ export async function generateLocalVideo(
 
   if (opts.image) {
     await opts.onProgress?.('Uploading first frame to local server...');
-    firstFrameName = await uploadComfyImage(baseUrl, opts.apiKey, opts.image, 'first_frame.png', opts.signal);
+    firstFrameName = await uploadComfyImage('video', baseUrl, opts.apiKey, opts.image, 'first_frame.png', opts.signal);
   }
   if (opts.lastImage) {
     await opts.onProgress?.('Uploading last frame to local server...');
-    lastFrameName = await uploadComfyImage(baseUrl, opts.apiKey, opts.lastImage, 'last_frame.png', opts.signal);
+    lastFrameName = await uploadComfyImage('video', baseUrl, opts.apiKey, opts.lastImage, 'last_frame.png', opts.signal);
   }
   const references = custom ? opts.referenceImages ?? [] : builtInVideoInputs(opts).references;
   for (const [i, ref] of references.entries()) {
     const frame = ref === opts.image ? firstFrameName : ref === opts.lastImage ? lastFrameName : undefined;
-    refImageNames.push(frame ?? await uploadComfyImage(baseUrl, opts.apiKey, ref, `ref_${i + 1}.png`, opts.signal));
+    refImageNames.push(frame ?? await uploadComfyImage('video', baseUrl, opts.apiKey, ref, `ref_${i + 1}.png`, opts.signal));
   }
 
   const workflow = custom ? custom({
@@ -942,18 +862,12 @@ export async function generateLocalImage(
       }),
       signal: withTimeout(opts.signal, 120_000),
     });
-    const outputs = await readLocalImageOutputs(res, async url => {
+    const outputs = await readLocalImageOutputs(res, url => {
       const dlUrl = new URL(url, `${baseUrl}/`).toString();
-      const dl = await fetch(dlUrl, {
+      return downloadLocalImage(dlUrl, {
         headers: buildAuthHeaders(opts.apiKey),
         signal: withTimeout(opts.signal, 60_000),
-      });
-      if (!dl.ok) throw localResponseError(dl.status, `Failed to download local image (${dl.status})`, 'output');
-      return {
-        buffer: Buffer.from(await dl.arrayBuffer()),
-        mimeType: dl.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png',
-        sourceUrl: dlUrl,
-      };
+      }, 'local');
     });
     return { outputs };
   }
@@ -964,7 +878,7 @@ export async function generateLocalImage(
 
   const workflow = await buildComfyImageWorkflow(
     graph, { prompt: opts.prompt, negativePrompt: opts.negativePrompt, width, height, seed },
-    references.map((ref, i) => () => uploadComfyImage(baseUrl, opts.apiKey, ref, `ref_${i + 1}.png`, opts.signal)),
+    references.map((ref, i) => () => uploadComfyImage('image', baseUrl, opts.apiKey, ref, `ref_${i + 1}.png`, opts.signal)),
   );
 
   return runComfyPromptAndDownload({

@@ -4,14 +4,15 @@ import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer as httpServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { agentProviderModelId } from '../shared/agent-model-id.ts';
 import type { AppEvent } from '../shared/types.ts';
 
 test('embedded OpenDesign TV agent with loopback Link', { timeout: 45000 }, async (t) => {
-  const home = await mkdtemp(path.join(tmpdir(), 'opentv-pi-'));
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-pi-'));
+  t.mock.method(os, 'homedir', () => home);
   const env = { ...process.env };
   const amr = path.join(home, '.amr');
   Object.assign(process.env, {
@@ -20,11 +21,9 @@ test('embedded OpenDesign TV agent with loopback Link', { timeout: 45000 }, asyn
   });
   for (const key of ['OPENTV_PI_AGENT', 'ATLASCLOUD_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY',
     'DEEPSEEK_API_KEY', 'OPENAI_COMPATIBLE_BASE_URL', 'PI_CODING_AGENT_DIR']) delete process.env[key];
-  t.after(async () => {
-    process.env = env;
-    await rm(home, { recursive: true, force: true });
-  });
-  const { createServer } = await import('./fixtures/server.ts');
+  t.after(() => { process.env = env; });
+  const { createServer, cleanupServerHome } = await import('./fixtures/server.ts');
+  const beforeRemove = cleanupServerHome(t, home, 5);
   const { eventBus } = await import('../server/events.ts');
   const { createVelaModelSource } = await import('../server/agents/pi-models.ts');
   const requests: Array<{
@@ -109,6 +108,12 @@ test('embedded OpenDesign TV agent with loopback Link', { timeout: 45000 }, asyn
           arguments: JSON.stringify({ relativePath: 'assets/scripts/' + id + '.md', content: 'replacement' }),
         },
       })) }, 'tool_calls');
+    } else if (input === 'extract frame') {
+      send({ tool_calls: [{ id: 'frame', index: 0, type: 'function', function: {
+        name: 'opentv_extract_video_frame', arguments: JSON.stringify({
+          videoRelativePath: 'assets/videos/shot.mp4', target: 'time', timestampSec: 2.415, createCanvasNode: false,
+        }),
+      } }] }, 'tool_calls');
     } else if (input === 'direct build') {
       send({ tool_calls: [{ id: 'build', index: 0, type: 'function', function: {
         name: 'opentv_build_3d_sculta', arguments: JSON.stringify({ presetId: 'cyber-street-lamp' }),
@@ -157,7 +162,7 @@ test('embedded OpenDesign TV agent with loopback Link', { timeout: 45000 }, asyn
   });
   link.listen(0, '127.0.0.1');
   await once(link, 'listening');
-  t.after(() => { link.closeAllConnections(); link.close(); });
+  beforeRemove(() => { link.closeAllConnections(); link.close(); });
   const address = link.address();
   assert.ok(address && typeof address !== 'string');
   const url = 'http://127.0.0.1:' + address.port + '/v1';
@@ -168,9 +173,9 @@ test('embedded OpenDesign TV agent with loopback Link', { timeout: 45000 }, asyn
   await login(true);
   const handle = await createServer({
     projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
-    templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
+    templatesPath: path.join(home, 'templates.json'), jobLimits: { tempRoot: home }, enableWatcher: false,
   });
-  t.after(() => handle.close());
+  beforeRemove(() => handle.close());
   const { project, canvas } = await handle.store.createProject({ name: 'pi' });
   const session = await handle.agentRuntime.createSession(project.id);
   const { url: origin } = await handle.listen(0, '127.0.0.1');
@@ -552,6 +557,29 @@ test('embedded OpenDesign TV agent with loopback Link', { timeout: 45000 }, asyn
       assert.doesNotMatch(JSON.stringify(body), /notes.md/);
     }
     assert.equal((await post('messages?wait=1', { content: '用 /imagine 风格生成分镜' })).status, 200);
+  });
+
+  await t.test('local frame extraction runs in auto mode and waits for consent in step-by-step mode', async t => {
+    const { OPENTV_MCP_TOOL_MAP } = await import('../server/mcp/tools.ts');
+    const name = 'opentv_extract_video_frame';
+    const handler = t.mock.method(OPENTV_MCP_TOOL_MAP.get(name)!, 'handler', async () => ({}));
+    const rt = handle.agentRuntime;
+    for (const permissionMode of ['auto', 'on-request'] as const) {
+      const extra = await rt.createSession(project.id, { permissionMode, mode: 'canvas-only' });
+      const confirmation = permissionMode === 'on-request' && next('agent:confirm');
+      const turn = rt.sendMessage(project.id, extra.id, { content: 'extract frame' });
+      if (confirmation) {
+        const { payload } = await confirmation;
+        assert.equal(payload?.toolName, name);
+        assert.deepEqual(JSON.parse(String(payload?.detail)), {
+          filename: 'shot.mp4', target: 'time', timestampSec: 2.415, createCanvasNode: false,
+        });
+        await rt.approveAction(project.id, extra.id, String(payload?.requestId), 'deny');
+      }
+      const last = (await turn).messages.at(-1);
+      assert.equal(Boolean(last?.approvalDeclined), !!confirmation);
+      assert.equal(handler.mock.callCount(), 1);
+    }
   });
 
   await t.test('direct Sculta and preset builds wait for approval in auto mode', async t => {
