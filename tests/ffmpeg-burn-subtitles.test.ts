@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { copyFile, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { existsSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFile, lstat, mkdtemp, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { promisify } from 'node:util';
 import { resolveMediaBinaries, stitchClips, videoEncoderArgs, type StitchOptions } from '../server/media/ffmpeg.ts';
-import { publishStitch } from '../server/media/stitch-output.ts';
+import { publishStitch, SubtitleRestoreError } from '../server/media/stitch-output.ts';
 
 const exec = promisify(execFile);
 const tools = await resolveMediaBinaries();
@@ -254,4 +254,83 @@ test('cancellation and failed movie replacement restore the original pair and pe
   await assertOriginal();
   await replace(name);
   assert.equal(existsSync(srtPath), false);
+});
+
+for (const failure of ['cancel', 'missing movie']) {
+  test('rollback preserves a concurrent translation on ' + failure, { skip: missingTools }, async t => {
+    const { outputPath, srtPath } = await replace(failure, { subtitles: cues });
+    assert.ok(srtPath);
+    const movie = await readFile(outputPath);
+    const original = await readFile(srtPath);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const check = signal.throwIfAborted.bind(signal);
+    let backup = '';
+    t.mock.method(signal, 'throwIfAborted', () => {
+      if (!existsSync(srtPath)) {
+        const staging = readdirSync(dir).find(entry => entry.startsWith('.opentv-stitch-'));
+        assert.ok(staging);
+        backup = path.join(dir, staging, 'previous.srt');
+        writeFileSync(srtPath, 'My translation');
+        if (failure === 'cancel') controller.abort();
+        else unlinkSync(path.join(dir, staging, 'final.mp4'));
+      }
+      check();
+    });
+    await assert.rejects(replace(failure, { signal }), SubtitleRestoreError);
+    assert.equal(await readFile(srtPath, 'utf8'), 'My translation');
+    assert.deepEqual(await readFile(backup), original);
+    assert.deepEqual(await readFile(outputPath), movie);
+    await rm(path.dirname(backup), { recursive: true });
+  });
+}
+
+test('captionless exports keep subtitle symlinks and explicit captions replace only the link', { skip: missingTools }, async () => {
+  const { srtPath } = await replace('linked', { subtitles: cues });
+  assert.ok(srtPath);
+  const target = srtPath + '.target';
+  await rename(srtPath, target);
+  const original = await readFile(target);
+  await symlink(path.basename(target), srtPath);
+  await replace('linked');
+  assert.equal(await readlink(srtPath), path.basename(target));
+  await replace('linked', { subtitles: [{ ...cues[0], text: 'New captions' }] });
+  assert.ok((await lstat(srtPath)).isFile());
+  assert.match(await readFile(srtPath, 'utf8'), /New captions/);
+  assert.deepEqual(await readFile(target), original);
+});
+
+for (const existing of [true, false]) {
+  test('failed captioned publication keeps a concurrent edit, existing subtitle ' + existing, async t => {
+    const staging = await mkdtemp(path.join(dir, 'edited-'));
+    const staged = path.join(staging, 'subtitles.srt');
+    const output = path.join(dir, 'edited-' + existing);
+    const srt = output + '.srt';
+    if (existing) await writeFile(srt, 'Original');
+    await writeFile(staged, 'New captions');
+    const { signal } = new AbortController();
+    t.mock.method(signal, 'throwIfAborted', () => {
+      if (!existsSync(staged)) writeFileSync(srt, 'My translation');
+    });
+    const publication = publishStitch(path.join(staging, 'missing.mp4'), output + '.mp4', staged, undefined, signal);
+    if (existing) {
+      await assert.rejects(publication, SubtitleRestoreError);
+      assert.equal(await readFile(path.join(staging, 'previous.srt'), 'utf8'), 'Original');
+    } else await assert.rejects(publication, { code: 'ENOENT' });
+    assert.equal(await readFile(srt, 'utf8'), 'My translation');
+  });
+}
+
+test('failed captioned publication restores the subtitle symlink', async () => {
+  const staging = await mkdtemp(path.join(dir, 'linked-'));
+  const staged = path.join(staging, 'subtitles.srt');
+  const srt = path.join(dir, 'rollback.srt');
+  const target = srt + '.target';
+  await writeFile(target, 'Translation');
+  await symlink(path.basename(target), srt);
+  await writeFile(staged, 'New captions');
+  await assert.rejects(publishStitch(path.join(staging, 'missing.mp4'), path.join(dir, 'rollback.mp4'), staged),
+    { code: 'ENOENT' });
+  assert.equal(await readlink(srt), path.basename(target));
+  assert.equal(await readFile(target, 'utf8'), 'Translation');
 });

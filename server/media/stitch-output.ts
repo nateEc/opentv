@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import { runCommand } from '../child-processes.ts';
-import { lstat, rename, rm } from '../projects/project-files.ts';
+import { link, lstat, rename, unlink } from '../projects/project-files.ts';
 
 const key = 'opentv_srt_v1';
 
@@ -40,6 +40,27 @@ async function generatedSidecar(movie: string, srt: string, ffprobe?: string, si
 // Leave the original file in staging if both the movie write and rollback failed.
 export class SubtitleRestoreError extends AggregateError {}
 
+// Unlike rename, link atomically refuses an occupied destination. Drop the
+// staging name afterwards so the original again has a single link.
+async function restoreSubtitle(source: string, destination: string) {
+  await link(source, destination);
+  await unlink(source);
+}
+
+async function withdrawSubtitle(srt: string, staged: string, installedTag?: string) {
+  // Check the file after moving it, so a concurrent save cannot be removed
+  // between an ownership check and an unlink.
+  try {
+    await rename(srt, staged);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  if (!installedTag || await fingerprint(staged) !== installedTag) {
+    await restoreSubtitle(staged, srt);
+  }
+}
+
 // Only serialize publication. Encoding separate jobs can still run concurrently.
 const publishing = new Map<string, Promise<void>>();
 
@@ -56,10 +77,14 @@ export async function publishStitch(
     const srt = outputPath.replace(/\.mp4$/i, '.srt');
     const backup = path.join(path.dirname(stagedMovie), 'previous.srt');
     const retire = !stagedSrt && srt !== outputPath && await generatedSidecar(outputPath, srt, ffprobe, signal);
+    const installedTag = stagedSrt && await fingerprint(stagedSrt);
     let moved = false;
     if (stagedSrt || retire) {
       try {
-        if (!(await lstat(srt)).isFile()) throw new Error('Expected a regular subtitle file');
+        const info = await lstat(srt);
+        if (!info.isFile() && !(stagedSrt && info.isSymbolicLink())) {
+          throw new Error('Expected a regular subtitle file');
+        }
         signal?.throwIfAborted();
         await rename(srt, backup);
         moved = true;
@@ -77,13 +102,12 @@ export async function publishStitch(
       signal?.throwIfAborted();
       await rename(stagedMovie, outputPath);
     } catch (error) {
-      if (moved) {
-        try {
-          await rename(backup, srt);
-        } catch (restoreError) {
-          throw new SubtitleRestoreError([error, restoreError], 'Could not restore previous.srt from staging');
-        }
-      } else if (installed) await rm(srt, { force: true });
+      try {
+        if (installed && stagedSrt) await withdrawSubtitle(srt, stagedSrt, installedTag);
+        if (moved) await restoreSubtitle(backup, srt);
+      } catch (restoreError) {
+        throw new SubtitleRestoreError([error, restoreError], 'Could not restore subtitles from staging');
+      }
       throw error;
     }
   } finally {
