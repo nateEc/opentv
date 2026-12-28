@@ -221,6 +221,30 @@ test('clip audio and transitions stay aligned with the picture',
       }
     });
 
+    await t.test('sound that starts late and outlasts the picture does not move the next clip', async () => {
+      const late = path.join(root, 'late.mp4');
+      await exec(ffmpeg!, [
+        '-v', 'error', '-f', 'lavfi', '-i', `color=black:s=${width}x${height}:r=${fps}:d=2`,
+        '-itsoffset', '0.5', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100:duration=2.5',
+        '-map', '0:v', '-map', '1:a', ...await videoEncoderArgs(ffmpeg!, width, height, fps),
+        '-pix_fmt', 'yuv420p', '-c:a', 'aac', late,
+      ]);
+      const { durationSec } = await probeMedia(late);
+      for (const speed of [1, 2]) {
+        const clip = { path: late, trimStartSec: 0, trimEndSec: durationSec, speed };
+        const { peak, outputPath } = await render(`late-${speed}`, {
+          clips: [clip, clip, { path: full, muted: true, trimEndSec: 1 }],
+        });
+        for (const start of [0, 3 / speed]) {
+          assert.ok(peak(start + 0.1, start + 0.4 / speed) < 50, 'the sound must keep its delay');
+          assert.ok(peak(start + 0.6 / speed, start + 0.9 / speed) > 1000);
+          assert.ok(peak(start + 2.2 / speed, start + 2.9 / speed) > 1000);
+        }
+        const { durationSec: exported } = await probeMedia(outputPath);
+        assert.ok(Math.abs(exported - 6 / speed - 1) <= 2 / fps, `${exported}s`);
+      }
+    });
+
     await t.test('a trim past the end of the sound still mixes', async () => {
       const clips = [{ path: short, trimStartSec: 1.5, trimEndSec: 3, durationSec: 1.5 }];
       const plain = await render('trim-past-sound', { clips });

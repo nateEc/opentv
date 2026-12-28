@@ -576,10 +576,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
           String(segDur),
           '-i',
           absClipPath,
-          '-f',
-          'lavfi',
-          '-t',
-          String(segDur),
+          '-f', 'lavfi', '-t', String(segDur),
           '-i',
           'anullsrc=channel_layout=stereo:sample_rate=44100',
           '-vf',
@@ -652,7 +649,8 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       args.push('-vf', vf);
 
       if (useOriginalAudio) {
-        const afParts: string[] = [];
+        // Fill a late start with silence, or the padding below would run past the cut.
+        const afParts = ['aresample=async=1:first_pts=0'];
         if (speed !== 1) {
           afParts.push(`atempo=${speed.toFixed(4)}`);
         }
