@@ -1,9 +1,11 @@
 import { normalizeGroups } from '../../../shared/canvas-groups.ts';
-import { groupOwners } from './canvasHistory';
+import { carryGridSplit, gridSplitRecovery } from './gridSplitRecovery';
+import { groupOwners, historyEdit, recoveryFields } from './canvasHistory';
 import type { canvasUpdate } from './canvasBase';
 import type { UnconfirmedWrite } from './writeCanvas';
 import type { StoreApi } from 'zustand';
-import type { AppState } from './useAppStore';
+import { sameJson } from './sameJson';
+import type { AppState, CanvasHistorySnapshot } from './useAppStore';
 import type { CanvasDocument, CanvasGroup } from '@shared/types';
 
 function equal(a: unknown, b: unknown) {
@@ -118,6 +120,31 @@ export function reconcileCanvas(local: CanvasDocument, remote: CanvasDocument, b
   return reconcileWithConflicts(local, remote, base, prior).canvas;
 }
 
+export function historyState({ nodes, edges, groups, fields }: CanvasHistorySnapshot) {
+  return { nodes, edges, groups, fields };
+}
+
+export function replayHistory(current: CanvasDocument, snapshot: CanvasHistorySnapshot) {
+  const { edit, inverse } = historyEdit(current, snapshot);
+  const base = snapshot.recoveryBase;
+  if (!base) return { edit, inverse };
+  if ('name' in base) {
+    // Replay the difference between the conflict alternatives over the live canvas.
+    const restored = reconcileCanvas(edit, current, base);
+    inverse.recoveryBase = restored;
+    return { edit: restored, inverse };
+  }
+
+  // Legacy comparisons contain only the graph and optional canvas fields.
+  // Replay later live changes over the target and keep the inverse in the same format.
+  const { nodes, edges, groups, fields } = base;
+  const live = { ...current, groups: current.groups, ...recoveryFields(current) };
+  const before = { ...live, nodes, edges, groups, ...(fields && recoveryFields(fields)) };
+  const target = sameJson(live, before) ? edit : reconcileCanvas(current, edit, before);
+  inverse.recoveryBase = { ...historyState(target), fields: snapshot.fields && recoveryFields(target) };
+  return { edit: target, inverse };
+}
+
 export function reconcileWithConflicts(local: CanvasDocument, remote: CanvasDocument, base: CanvasDocument | undefined, prior: CanvasDocument[] = []) {
   if (!base) throw new Error('Missing original canvas for revision conflict');
   const nodes = mergeItems(base.nodes, local.nodes, remote.nodes, prior.map(doc => doc.nodes), (before, edit, latest, sent) => ({
@@ -127,14 +154,11 @@ export function reconcileWithConflicts(local: CanvasDocument, remote: CanvasDocu
   const ids = new Set(nodes.map(node => node.id));
   const edges = mergeItems(base.edges, local.edges, remote.edges, prior.map(doc => doc.edges), mergeFields)
     .filter(edge => ids.has(edge.source) && ids.has(edge.target));
-  function fields({ name, viewport, consistencyLock }: CanvasDocument) {
-    return { name, viewport, consistencyLock };
-  }
   const groups = (base.groups || local.groups || remote.groups) && mergeGroups(base, local, remote, prior, ids);
   const canvas = {
     ...remote, nodes, edges,
     ...(groups && { groups: normalizeGroups(groups.frames, nodes) }),
-    ...mergeFields(fields(base), fields(local), fields(remote), prior.map(fields)),
+    ...mergeFields(recoveryFields(base), recoveryFields(local), recoveryFields(remote), prior.map(recoveryFields)),
   };
   return { canvas, groupConflict: groups?.conflict };
 }
@@ -171,7 +195,10 @@ export function rebasePending(context: RebaseContext, saved: CanvasDocument, sen
   const visible = visibleAfterRebase(context, current, next, saved);
   originals.set(next, saved);
   unacknowledged.delete(key);
-  if (current !== sent) rebase(current, next);
+  if (current !== sent) {
+    carryGridSplit(current, next);
+    rebase(current, next);
+  }
   set(state => context.canvasUpdate(state, key, visible));
 }
 
@@ -210,14 +237,19 @@ export async function rebaseConflict(
   const keepHistory = !useDisk && (sameRevision || Boolean(committed));
   const visible = visibleAfterRebase(context, current, merged, latest);
   originals.set(merged, latest);
+  if (!useDisk) carryGridSplit(current, merged);
   const previous = useDisk ? current : latest;
+  const split = !keepHistory && !useDisk ? gridSplitRecovery(current, base, latest, merged, prior.length > 0) : undefined;
   unacknowledged.delete(key);
   set(state => ({
     ...context.canvasUpdate(state, key, visible),
     ...(!keepHistory && {
-      historyPast: { ...state.historyPast, [key]: [{
+      // Keep reconciliation lazy in the mounted product, but synchronous for Undo.
+      reconcileRecovery: replayHistory,
+      historyPast: { ...state.historyPast, [key]: [split ?? {
+        recoveryBase: merged,
         nodes: previous.nodes, edges: previous.edges, ...(previous.groups && { groups: previous.groups }),
-        fields: { name: previous.name, viewport: previous.viewport, consistencyLock: previous.consistencyLock },
+        fields: recoveryFields(previous),
       }] },
       historyFuture: { ...state.historyFuture, [key]: [] },
       ...(state.getActiveCanvas() === state.canvases[key] && { canUndo: true, canRedo: false }),

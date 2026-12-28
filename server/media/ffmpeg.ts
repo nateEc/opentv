@@ -1,10 +1,11 @@
-import { copyFile, mkdir, mkdtemp, rename, rm, writeFile } from '../projects/project-files.ts';
+import { mkdir, mkdtemp, rm, writeFile } from '../projects/project-files.ts';
+import { publishStitch, sidecarMetadata, SubtitleRestoreError } from './stitch-output.ts';
 import { renderCaptions } from './appkit-captions.ts';
 import { incomingTransition, transitionDurationSec } from '../../shared/editor-transition.ts';
 import type { ShotCaption, SubtitleStyleKind } from '../../shared/editor-subtitle.ts';
 import { editorAss } from './editor-captions.ts';
 import { probeEncoder, videoEncoderArgs } from './h264-encoder.ts';
-import { hasCompleteStillImage, type StillImageDemuxer } from './image-integrity.ts';
+import { hasCompleteStillImage, writePortrait, type StillImageDemuxer } from './image-integrity.ts';
 import { runCommand as execFileAsync } from '../child-processes.ts';
 import { existsSync } from 'node:fs';
 import { open, readFile, stat } from 'node:fs/promises';
@@ -34,6 +35,7 @@ export interface MediaProbeResult {
   durationSec: number;
   /** The container can outlast the picture (for example, a longer audio track). */
   videoDurationSec?: number;
+  videoStartSec?: number; // relative to the start of the file
   rotation?: number;
   width: number;
   height: number;
@@ -279,9 +281,9 @@ export async function probeMedia(filePath: string, signal?: AbortSignal, allowed
   );
 
   const parsed = JSON.parse(stdout) as {
-    format?: { duration?: string };
+    format?: { duration?: string; start_time?: string };
     streams?: Array<{
-      codec_type?: string; codec_name?: string;
+      codec_type?: string; codec_name?: string; start_time?: string;
       side_data_list?: { rotation?: number }[];
       width?: number; height?: number;
       avg_frame_rate?: string;
@@ -309,7 +311,8 @@ export async function probeMedia(filePath: string, signal?: AbortSignal, allowed
   const rotation = videoStream?.side_data_list?.find(item => Number.isFinite(item.rotation))?.rotation;
   return {
     durationSec,
-    ...(Number.isFinite(videoDurationSec) && videoDurationSec > 0 ? { videoDurationSec } : {}),
+    ...(Number.isFinite(videoDurationSec) && videoDurationSec > 0 ? { videoDurationSec,
+      videoStartSec: Number(videoStream?.start_time) - Number(parsed.format?.start_time) || 0 } : {}),
     ...(rotation && { rotation }),
     width: videoStream?.width ?? 0, height: videoStream?.height ?? 0,
     hasAudio: Boolean(audioStream), hasVideo: Boolean(videoStream),
@@ -487,9 +490,13 @@ function buildClipVideoFilter(
   height: number,
   fps: number,
   speed: number,
-  isImage: boolean,
+  frames?: number,
 ): string {
   const parts: string[] = [
+    // FFmpeg 7.1 can drop the last frame when scale precedes fps.
+    ...(speed !== 1 ? [`setpts=PTS/${speed.toFixed(4)}`] : []),
+    `fps=${fps}${frames ? ':start_time=0' : ''}`,
+    ...(frames ? ['tpad=stop_mode=clone:stop=-1', `trim=end_frame=${frames}`] : []),
     `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1`,
   ];
   const presetFilter = resolveFilterPreset(clip.filterPreset);
@@ -509,11 +516,7 @@ function buildClipVideoFilter(
   if (eqParams.length > 0) {
     parts.push(`eq=${eqParams.join(':')}`);
   }
-  if (!isImage && speed !== 1) {
-    parts.push(`setpts=PTS/${speed.toFixed(4)}`);
-  }
-  parts.push(`fps=${fps}`, 'format=yuv420p');
-  return parts.join(',');
+  return [...parts, 'format=yuv420p'].join(',');
 }
 
 export async function stitchClips(options: StitchOptions): Promise<StitchResult> {
@@ -522,7 +525,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
     throw new Error('stitchClips requires at least one input clip');
   }
 
-  const { ffmpeg } = await resolveMediaBinaries();
+  const { ffmpeg, ffprobe } = await resolveMediaBinaries();
   if (!ffmpeg) {
     throw new Error('ffmpeg binary not found; set FFMPEG_PATH or install ffmpeg');
   }
@@ -547,9 +550,11 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
   const tempDir = await mkdtemp(path.join(path.dirname(options.outputPath), '.opentv-stitch-'));
   const stagedMovie = path.join(tempDir, 'final.mp4');
   const srtPath = path.join(tempDir, 'subtitles.srt');
+  let keepBackup = false;
 
   try {
     const normalizedPaths: string[] = [];
+    let trimSeconds = 0;
 
     for (let i = 0; i < options.clips.length; i++) {
       options.signal?.throwIfAborted();
@@ -562,7 +567,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 
       if (isImage) {
         const segDur = Math.max(0.5, clip.durationSec ?? 3);
-        const imageVf = buildClipVideoFilter(clip, width, height, fps, 1, true);
+        const imageVf = buildClipVideoFilter(clip, width, height, fps, 1);
         await encode([
           '-y',
           '-loop',
@@ -571,10 +576,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
           String(segDur),
           '-i',
           absClipPath,
-          '-f',
-          'lavfi',
-          '-t',
-          String(segDur),
+          '-f', 'lavfi', '-t', String(segDur),
           '-i',
           'anullsrc=channel_layout=stereo:sample_rate=44100',
           '-vf',
@@ -606,7 +608,6 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         clip.speed !== undefined && Number.isFinite(clip.speed)
           ? Math.max(0.5, Math.min(2.0, clip.speed))
           : 1;
-      const vf = buildClipVideoFilter(clip, width, height, fps, speed, false);
 
       const args: string[] = ['-y'];
       if (clip.trimStartSec !== undefined && clip.trimStartSec > 0) {
@@ -621,38 +622,35 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       }
       args.push('-i', absClipPath);
 
+      const requested = trimSourceDur !== undefined ? trimSourceDur / speed
+        : clip.durationSec && clip.durationSec > 0 ? clip.durationSec : undefined;
       const useOriginalAudio = keepClipAudio && probe.hasAudio && clip.muted !== true;
+      // A trim can keep sound past the last frame, which then stays on screen. Transitions cut at the picture.
+      const end = trimSourceDur !== undefined && useOriginalAudio && !hasTransitions ? probe.durationSec
+        : (probe.videoDurationSec ?? probe.durationSec) + (probe.videoStartSec ?? 0);
+      const available = end - Math.max(0, clip.trimStartSec ?? 0);
+      let seconds = Math.min(Math.max(0, available) / speed, requested ?? Infinity);
+      let frames: number | undefined;
+      if (trimSourceDur !== undefined && seconds > 0) {
+        // Round cumulative cuts so fractional frames carry over to later trims.
+        const startFrame = Math.round(trimSeconds * fps);
+        trimSeconds += seconds;
+        frames = Math.max(1, Math.round(trimSeconds * fps) - startFrame);
+        seconds = frames / fps;
+      }
+      const vf = buildClipVideoFilter(clip, width, height, fps, speed, frames);
       if (!useOriginalAudio) {
-        const rawSourceDur =
-          trimSourceDur !== undefined
-            ? trimSourceDur
-            : clip.durationSec !== undefined && clip.durationSec > 0
-              ? clip.durationSec * speed
-              : probe.durationSec > 0
-                ? probe.durationSec
-                : 5;
-        const silentDur = Math.max(0.5, rawSourceDur / speed);
-        args.push(
-          '-f',
-          'lavfi',
-          '-t',
-          String(silentDur),
-          '-i',
-          'anullsrc=channel_layout=stereo:sample_rate=44100',
-        );
+        const silentDur = frames ? seconds : Math.max(0.5, requested ?? (probe.durationSec || 5) / speed);
+        args.push('-f', 'lavfi', '-t', String(silentDur), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
       }
 
-      if (trimSourceDur === undefined && clip.durationSec !== undefined && clip.durationSec > 0) {
-        args.push('-t', String(clip.durationSec));
-      }
+      if (trimSourceDur === undefined && requested !== undefined) args.push('-t', String(requested));
 
       args.push('-vf', vf);
 
       if (useOriginalAudio) {
-        const afParts: string[] = [];
-        const seconds = Math.min(
-          Math.max(0, (probe.videoDurationSec ?? probe.durationSec) - Math.max(0, clip.trimStartSec ?? 0)) / speed,
-          trimSourceDur !== undefined ? trimSourceDur / speed : clip.durationSec && clip.durationSec > 0 ? clip.durationSec : Infinity);
+        // Fill a late start with silence, or the padding below would run past the cut.
+        const afParts = ['aresample=async=1:first_pts=0'];
         if (speed !== 1) {
           afParts.push(`atempo=${speed.toFixed(4)}`);
         }
@@ -669,26 +667,17 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         if (fadeOut) afParts.push(fadeOut);
         // Sound that ends before its picture would pull later clips' sound forward across transitions.
         afParts.push(`apad=whole_dur=${seconds.toFixed(6)}`);
+        if (frames) afParts.push(`atrim=duration=${seconds.toFixed(6)}`);
         args.push('-af', afParts.join(','));
         args.push('-map', '0:v:0', '-map', '0:a:0');
       } else {
-        args.push('-map', '0:v:0', '-map', '1:a:0', '-shortest');
+        args.push('-map', '0:v:0', '-map', '1:a:0');
+        // -shortest can drop the last frame even when silence matches the frame count.
+        if (!frames) args.push('-shortest');
       }
 
-      args.push(
-        ...videoArgs,
-        '-pix_fmt',
-        'yuv420p',
-        '-c:a',
-        'aac',
-        '-b:a',
-        '192k',
-        '-ar',
-        '44100',
-        '-ac',
-        '2',
-        segPath,
-      );
+      args.push(...videoArgs, '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', '192k', '-ar', '44100', '-ac', '2', segPath);
 
       await encode(args);
       normalizedPaths.push(segPath);
@@ -726,8 +715,10 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
           const duration = cuts[i];
           if (duration) {
             const effect = type === 'fade' ? 'fadeblack' : type === 'dissolve' ? 'fade' : type;
-            filterSteps.push(`[still${i - 1}]tpad=stop_mode=clone:stop=${Math.ceil(duration * fps)}[hold${i}]`);
-            filterSteps.push(`[hold${i}]${video}xfade=transition=${effect}:duration=${duration.toFixed(6)}:offset=0[v${i}]`);
+            // Restore the rate lost by setpts before tpad and match both xfade time bases.
+            filterSteps.push(`[still${i - 1}]fps=${fps},tpad=stop_mode=clone:stop=${Math.ceil(duration * fps)}[hold${i}]`);
+            filterSteps.push(`${video}fps=${fps}[incoming${i}]`);
+            filterSteps.push(`[hold${i}][incoming${i}]xfade=transition=${effect}:duration=${duration.toFixed(6)}:offset=0[v${i}]`);
             video = `[v${i}]`;
           }
           videos.push(video);
@@ -941,34 +932,13 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       '0',
       '-c',
       'copy',
-      '-movflags',
-      '+faststart',
+      ...await sidecarMetadata(savedSrtPath ? srtPath : undefined),
       stagedMovie,
     ]);
 
     const finalProbe = await probeMedia(stagedMovie, options.signal);
-    const backup = path.join(tempDir, 'previous.srt');
-    let hadSidecar = false;
-    if (savedSrtPath) {
-      try {
-        await copyFile(savedSrtPath, backup);
-        hadSidecar = true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      }
-    }
-    options.signal?.throwIfAborted();
-    if (savedSrtPath) await rename(srtPath, savedSrtPath);
-    try {
-      options.signal?.throwIfAborted();
-      await rename(stagedMovie, options.outputPath);
-    } catch (error) {
-      if (savedSrtPath) {
-        if (hadSidecar) await rename(backup, savedSrtPath);
-        else await rm(savedSrtPath, { force: true });
-      }
-      throw error;
-    }
+    const publication = await publishStitch(stagedMovie, options.outputPath, savedSrtPath ? srtPath : undefined, ffprobe, options.signal, ffmpeg, size => { finalProbe.sizeBytes = size; });
+    keepBackup = publication === 'keep-staging';
     return {
       outputPath: options.outputPath,
       ...(savedSrtPath ? { srtPath: savedSrtPath } : {}),
@@ -978,8 +948,11 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       sizeBytes: finalProbe.sizeBytes ?? 0,
       hasAudio: finalProbe.hasAudio,
     };
+  } catch (error) {
+    keepBackup = error instanceof SubtitleRestoreError;
+    throw error;
   } finally {
-    await rm(tempDir, { recursive: true, force: true });
+    if (!keepBackup) await rm(tempDir, { recursive: true, force: true });
   }
 }
 
@@ -1125,12 +1098,12 @@ export async function convertRemakePortrait(input: string, output: string) {
   if (!ffmpeg) throw new Error('FFmpeg unavailable');
   await probeRemakeInput(input, 'image');
   const demuxer = await stillImageDemuxer(input);
-  await runFfmpeg(ffmpeg, [
-    '-y', '-xerror', '-err_detect', 'explode',
+  await writePortrait(input, output, demuxer, (file, staged) => execFileAsync(ffmpeg, [
+    '-v', 'level+error', '-xerror', '-abort_on', 'empty_output_stream', '-err_detect', 'explode',
     '-protocol_whitelist', 'file', '-format_whitelist', remakeFormats.image,
     ...(demuxer ? ['-f', demuxer] : []),
-    '-i', input, '-frames:v', '1', output,
-  ]);
+    '-i', file, '-frames:v', '1', staged,
+  ], { timeout: 300_000, maxBuffer: 16 * 1024 * 1024 }));
 }
 
 export async function trimRemakeSource(input: string, output: string, start: number, duration: number) {

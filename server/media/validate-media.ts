@@ -1,5 +1,5 @@
 import { mediaInputError } from './asset-access.ts';
-import { templateCacheInputs } from '../projects/asset-paths.ts';
+import { canvasHealthInputs } from '../projects/asset-paths.ts';
 import { FileCache } from '../file-cache.ts';
 import { spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { open, stat } from 'node:fs/promises';
@@ -10,7 +10,6 @@ import path from 'node:path';
 import {
   collectCanvasMediaRefs,
   formatMediaInputDiagnostics,
-  mediaHealthKey,
   NodeValidationError,
   type ConsumedMediaRef,
   type MediaHealthMap,
@@ -23,7 +22,7 @@ import type { CanvasDocument, ProjectMetadata } from '../../shared/types.ts';
 import type { ProjectStore } from '../projects/store.ts';
 import { remakeFormats, resolveMediaBinaries } from './ffmpeg.ts';
 import { probeImageBufferDimensions, probeImageFileDimensions } from './image-dimensions.ts';
-import { hasCompleteJpeg, MEDIA_WINDOW_BYTES, readMediaWindow } from './image-integrity.ts';
+import { hasCompleteJpeg, MEDIA_WINDOW_BYTES, pngStreamEnd, readMediaWindow, withPngPayload } from './image-integrity.ts';
 
 export const MAX_TEMPLATE_MEDIA_BYTES = 256 * 1024 * 1024;
 const PROBE_TIMEOUT_MS = 10_000;
@@ -206,7 +205,7 @@ function localMediaArgs(header: Buffer, formats?: string) {
   return ['-protocol_whitelist', 'file', '-format_whitelist', formats, ...(jpeg ? ['-f', 'jpeg_pipe'] : [])];
 }
 
-async function runFfprobe(
+export async function runFfprobe(
   ffprobe: string,
   filePath: string,
   header: Buffer,
@@ -439,7 +438,11 @@ async function inspectContainer(filePath: string, size: number, kind: MediaInput
     }
     const jpeg = header[0] === 0xff && header[1] === 0xd8;
     const mp3 = magic.startsWith('ID3') || isValidMpegFrameHeader(header, 0);
-    if (magic === 'OggS' || magic === '\x89PNG' || magic === 'GIF8' || jpeg || mp3) {
+    if (magic === '\x89PNG') {
+      const pngSize = await pngStreamEnd(readAt, size, signal, header);
+      return pngSize ? { header, iso: undefined, pngSize } : null;
+    }
+    if (magic === 'OggS' || magic === 'GIF8' || jpeg || mp3) {
       const tail = size <= header.length ? header : await readAt(Math.max(0, size - MEDIA_WINDOW_BYTES));
       if (mp3) {
         const offset = magic.startsWith('ID3')
@@ -450,7 +453,6 @@ async function inspectContainer(filePath: string, size: number, kind: MediaInput
         if (truncatedMp3(frame, size - offset, tail)) return null;
       }
       if (magic === 'OggS' && !videoOutput && detectOggContainer(header, size) === kind && !completeOggPage(tail)) return null;
-      if (magic === '\x89PNG' && !tail.includes('IEND\xaeB\x60\x82', 0, 'latin1')) return null;
       if (magic === 'GIF8' && tail.at(-1) !== 0x3b) return null;
       if (jpeg && !await hasCompleteJpeg(readAt, size, signal)) return null;
     }
@@ -468,7 +470,7 @@ function hasValidEbmlHeader(buf: Buffer, totalSize: number): boolean {
     || bufferIncludesBytes(buf, EBML_SEGMENT_BYTES);
 }
 
-function detectOggContainer(
+export function detectOggContainer(
   buf: Buffer,
   totalSize: number,
 ): 'video' | 'audio' | 'corrupt' | undefined {
@@ -538,7 +540,7 @@ function hasValidWavHeader(buf: Buffer, totalSize: number): boolean {
   return foundFmt && foundData;
 }
 
-function hasValidAiffHeader(buf: Buffer, totalSize: number): boolean {
+export function hasValidAiffHeader(buf: Buffer, totalSize: number): boolean {
   if (totalSize < 46 || buf.length < 12) return false;
   if (buf.subarray(0, 4).toString('latin1') !== 'FORM') return false;
   const formType = buf.subarray(8, 12).toString('latin1');
@@ -739,25 +741,38 @@ export async function validateMediaFile(
     : inspect();
 }
 
+type MediaValidationPurpose = 'template' | 'input' | 'video-output';
+
 async function inspectMediaFile(
   absPath: string, kind: MediaInputKind, info: { size: number }, signal?: AbortSignal,
   binaries?: { ffmpeg?: string | null; ffprobe?: string | null },
   formats?: string,
-  purpose: 'template' | 'input' | 'video-output' = 'input',
+  purpose: MediaValidationPurpose = 'input',
 ): Promise<MediaFileValidationResult> {
-  const requireProbe = purpose === 'template';
-  let container;
   try {
-    container = await inspectContainer(absPath, info.size, kind, signal, purpose === 'video-output');
+    const container = await inspectContainer(absPath, info.size, kind, signal, purpose === 'video-output');
+    if (!container) {
+      return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: 'Invalid or truncated media container' };
+    }
+    const tools = binaries ?? await resolveMediaBinaries();
+    const { pngSize } = container;
+    const check = (file: string) => checkStreams(file, kind, info, container, tools, signal, formats, purpose);
+    if (!pngSize || pngSize === info.size || (!tools.ffmpeg && !tools.ffprobe)) return check(absPath);
+    return await withPngPayload(absPath, pngSize, check, signal);
   } catch (error) {
     if (isAbortError(error, signal)) throw error;
     return { ok: false, kind, reason: 'unreadable', sizeBytes: info.size, detail: 'Cannot read media file' };
   }
-  if (!container) {
-    return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: 'Invalid or truncated media container' };
-  }
+}
 
-  const { ffmpeg, ffprobe } = binaries ?? await resolveMediaBinaries();
+async function checkStreams(
+  absPath: string, kind: MediaInputKind, info: { size: number }, container: { header: Buffer; iso?: MediaInputKind },
+  { ffmpeg, ffprobe }: { ffmpeg?: string | null; ffprobe?: string | null },
+  signal?: AbortSignal, formats?: string, purpose: MediaValidationPurpose = 'input',
+): Promise<MediaFileValidationResult> {
+  const requireProbe = purpose === 'template';
+  const corrupt = (detail: string): MediaFileValidationResult => ({ ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail });
+  const mismatch = (detail: string): MediaFileValidationResult => ({ ok: false, kind, reason: 'wrong_kind', sizeBytes: info.size, detail });
 
   // Reject manifests before restricted probes. Long JPEG metadata may push dimensions past the header.
   const headerCheck = (!ffprobe || (formats && !container.iso)) &&
@@ -766,13 +781,11 @@ async function inspectMediaFile(
       !(kind === 'image' && await probeImageFileDimensions(absPath)))) {
     if (headerCheck && !formats) return headerCheck;
     const detail = requireProbe ? 'Invalid template media container' : 'Invalid self-contained media container';
-    return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail };
+    return corrupt(detail);
   }
   if (ffprobe) {
     const probed = await runFfprobe(ffprobe, absPath, container.header, signal, formats);
-    if (!probed) {
-      return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: 'Failed to probe media container' };
-    }
+    if (!probed) return corrupt('Failed to probe media container');
 
     const formatName = probed.format?.format_name ?? '';
     const majorBrand = probed.format?.tags?.major_brand ?? probed.format?.tags?.MAJOR_BRAND ?? '';
@@ -785,53 +798,37 @@ async function inspectMediaFile(
 
     if (kind === 'image') {
       const validImageStream = primaryVideoStreams.find((s) => (s.width ?? 0) > 0 && (s.height ?? 0) > 0);
-      if (!validImageStream) {
-        return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: 'Image has no decodable dimensions' };
-      }
-      if (!imageFmt) {
-        return { ok: false, kind, reason: 'wrong_kind', sizeBytes: info.size, detail: `Unexpected image container: ${formatName}` };
-      }
+      if (!validImageStream) return corrupt('Image has no decodable dimensions');
+      if (!imageFmt) return mismatch(`Unexpected image container: ${formatName}`);
       if (ffmpeg) {
         const decoded = await decodeWithFfmpeg(ffmpeg, absPath, 'image', container.header, signal, formats);
         if (!decoded.ok) {
           if (decoded.missingDecoder && (await probeImageFileDimensions(absPath))) {
             return { ok: true, kind, sizeBytes: info.size };
           }
-          return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: 'FFmpeg failed to decode image' };
+          return corrupt('FFmpeg failed to decode image');
         }
       }
       return { ok: true, kind, sizeBytes: info.size };
     }
 
     if (kind === 'video') {
-      if (imageFmt || isAudioOnlyFormat(formatName)) {
-        return { ok: false, kind, reason: 'wrong_kind', sizeBytes: info.size, detail: `Not a video container: ${formatName}` };
-      }
+      if (imageFmt || isAudioOnlyFormat(formatName)) return mismatch(`Not a video container: ${formatName}`);
       const validVideoStream = primaryVideoStreams.find((s) => (s.width ?? 0) > 0 && (s.height ?? 0) > 0);
-      if (!validVideoStream) {
-        return { ok: false, kind, reason: 'wrong_kind', sizeBytes: info.size, detail: 'No decodable video stream found' };
-      }
+      if (!validVideoStream) return mismatch('No decodable video stream found');
       if (ffmpeg) {
         const decoded = await decodeWithFfmpeg(ffmpeg, absPath, 'video', container.header, signal, formats);
-        if (!decoded.ok) {
-          return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: 'FFmpeg failed to decode video frame' };
-        }
+        if (!decoded.ok) return corrupt('FFmpeg failed to decode video frame');
       }
       return { ok: true, kind, sizeBytes: info.size };
     }
 
     // kind === 'audio'
-    if (imageFmt || primaryVideoStreams.length > 0) {
-      return { ok: false, kind, reason: 'wrong_kind', sizeBytes: info.size, detail: `Not an audio container: ${formatName}` };
-    }
-    if (audioStreams.length === 0) {
-      return { ok: false, kind, reason: 'wrong_kind', sizeBytes: info.size, detail: 'No decodable audio stream found' };
-    }
+    if (imageFmt || primaryVideoStreams.length > 0) return mismatch(`Not an audio container: ${formatName}`);
+    if (audioStreams.length === 0) return mismatch('No decodable audio stream found');
     if (ffmpeg) {
       const decoded = await decodeWithFfmpeg(ffmpeg, absPath, 'audio', container.header, signal, formats);
-      if (!decoded.ok) {
-        return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: 'FFmpeg failed to decode audio samples' };
-      }
+      if (!decoded.ok) return corrupt('FFmpeg failed to decode audio samples');
     }
     return { ok: true, kind, sizeBytes: info.size };
   }
@@ -839,7 +836,7 @@ async function inspectMediaFile(
   if (ffmpeg) {
     const decoded = await decodeWithFfmpeg(ffmpeg, absPath, kind, container.header, signal, formats);
     if (!decoded.ok && (purpose === 'video-output' || !decoded.missingDecoder)) {
-      return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: `FFmpeg failed to decode ${kind}` };
+      return corrupt(`FFmpeg failed to decode ${kind}`);
     }
   }
   return { ok: true, kind, sizeBytes: info.size };
@@ -1003,36 +1000,36 @@ export async function inspectCanvasMediaHealth(
   options: {
     signal?: AbortSignal;
     assets?: readonly ConsumedMediaRef[];
+    cachedTemplateVideos?: Set<string>;
   } = {},
 ): Promise<MediaHealthMap> {
-  const { refs: templateRefs, remotePaths } = templateCacheInputs(canvas);
-  const refs = options.assets ?? [...collectCanvasMediaRefs(canvas, project.entities), ...templateRefs];
-  if (!refs.length) return {};
-  const deduped = new Map<string, ConsumedMediaRef>();
-  for (const ref of refs) {
-    if (!ref.relativePath?.trim()) continue;
-    const key = mediaHealthKey(ref.kind, ref.relativePath);
-    if (!deduped.has(key)) deduped.set(key, ref);
-  }
-
+  const refs = options.assets ?? collectCanvasMediaRefs(canvas, project.entities);
+  const inputs = canvasHealthInputs(canvas, refs, !options.assets);
+  const cachedUrls = new Set<string>();
   const health: Record<string, MediaInputDiagnostic> = {};
-  await runWithConcurrency([...deduped], VALIDATION_CONCURRENCY, async ([key, ref]) => {
-    const cachePath = remotePaths.get(key);
-    if (cachePath === null) return;
+  await runWithConcurrency(inputs, VALIDATION_CONCURRENCY, async ({ key, ref, template }) => {
+    const cachePath = template?.cachePath;
     const { kind, relativePath } = ref;
     const name = ref.label || path.basename(relativePath);
     let absPath: string;
     try {
       absPath = await store.resolveAssetAbsolutePath(project.id, cachePath ?? ref.relativePath);
     } catch {
-      health[key] = { kind, relativePath, name, reason: 'unreadable' };
+      if (key) health[key] = { kind, relativePath, name, reason: 'unreadable' };
       return;
     }
     const { ok, reason = 'corrupt', ...details } = await validateMediaFile(absPath, kind, {
       signal: options.signal, cacheHealth: true, templateMedia: Boolean(cachePath),
     });
-    if (!ok && !(cachePath && reason === 'missing')) health[key] = { ...details, relativePath, name, reason };
+    if (ok && template?.kind === 'video') cachedUrls.add(template.url);
+    if (key && !ok && !(cachePath && reason === 'missing')) health[key] = { ...details, relativePath, name, reason };
   });
 
+  if (cachedUrls.size && options.cachedTemplateVideos) {
+    for (const node of canvas.nodes) {
+      const output = node.data?.outputAssets?.[0];
+      if (output?.kind === 'video' && output.url && cachedUrls.has(output.url)) options.cachedTemplateVideos.add(node.id);
+    }
+  }
   return health;
 }

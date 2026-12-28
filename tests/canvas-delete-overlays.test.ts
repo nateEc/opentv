@@ -6,7 +6,7 @@ import { thumbnailServer } from './fixtures/thumbnail-server.ts';
 import { answerAppConfirmation } from './helpers/app-confirmation.ts';
 import { launchBrowser, resolveChromeBinary } from './helpers/browser.ts';
 
-async function openCanvas(t: TestContext, scene: 'image' | 'stage3d' | 'preview' | 'pair' | 'group' | 'editor' | 'confirmation') {
+async function openCanvas(t: TestContext, scene: 'image' | 'video' | 'audio' | 'stage3d' | 'preview' | 'pair' | 'group' | 'editor' | 'confirmation') {
   const executablePath = resolveChromeBinary();
   if (!executablePath || !existsSync('web/dist/index.html')) {
     t.skip('Requires Chrome and npm run build');
@@ -20,7 +20,8 @@ async function openCanvas(t: TestContext, scene: 'image' | 'stage3d' | 'preview'
     filename: 'preview.mp4', buffer: VALID_MP4_BUFFER, category: 'final', kind: 'video',
   }) : undefined;
   await store.addNode(project.id, canvas.id, {
-    id: 'first', type: scene === 'stage3d' || scene === 'image' ? scene : 'editor', position: { x: 100, y: 160 },
+    id: 'first', type: scene === 'stage3d' || scene === 'image' || scene === 'video' || scene === 'audio' ? scene : 'editor',
+    position: { x: 100, y: 160 },
     data: { label: 'First', ...(output && {
       outputAssets: [output], status: 'completed', editorTimeline: {
         aspectRatio: '16:9', fps: 24, resolution: '720p', subtitles: [], burnSubtitles: false,
@@ -57,10 +58,47 @@ async function openCanvas(t: TestContext, scene: 'image' | 'stage3d' | 'preview'
       (window as Window & { flushCanvasSaves?: () => Promise<boolean> }).flushCanvasSaves?.()), true);
     const selected = await page.$$eval('.react-flow__node.selected', nodes =>
       nodes.map(n => n.getAttribute('data-id')).sort());
-    assert.deepEqual((await store.getCanvas(project.id, canvas.id)).nodes.map(n => n.id), ids);
+    const saved = await store.getCanvas(project.id, canvas.id);
+    assert.deepEqual(saved.nodes.map(n => n.id), ids);
     assert.deepEqual(selected, ids);
+    return saved;
   };
   return { page, first, expectPreserved };
+}
+
+for (const scene of ['image', 'video', 'audio'] as const) {
+  test(`${scene} prompt keeps Backspace after middle-button panning`, async t => {
+    const fixture = await openCanvas(t, scene);
+    if (!fixture) return;
+    const { page, first, expectPreserved } = fixture;
+    const prompt = '.otv-dock-prompt-input';
+    await page.locator(prompt).click();
+    await page.keyboard.type('QA');
+    assert.equal(await page.$eval(prompt, el => el.textContent), 'QA');
+
+    const { x, y, left } = await page.evaluate(() => {
+      const pane = document.querySelector('.react-flow__pane')!.getBoundingClientRect();
+      return {
+        x: pane.left + 120, y: pane.top + 140,
+        left: document.querySelector('.react-flow__viewport')!.getBoundingClientRect().left,
+      };
+    });
+    await page.mouse.move(x, y);
+    await page.mouse.down({ button: 'middle' });
+    await page.mouse.move(x + 80, y + 40, { steps: 6 });
+    await page.mouse.up({ button: 'middle' });
+    await page.keyboard.press('Backspace');
+    assert.ok(await page.$eval('.react-flow__viewport', el => el.getBoundingClientRect().left) > left + 50);
+    assert.equal((await expectPreserved()).nodes[0].data.prompt, 'Q');
+    assert.ok(await page.$(prompt + ':focus'));
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.locator(first + ' .otv-node-eyebrow-title').click();
+    await page.waitForSelector(prompt);
+    assert.equal(await page.$eval(prompt, el => el.textContent), 'Q');
+    await page.keyboard.press('Backspace');
+    await page.waitForSelector(first, { hidden: true });
+  });
 }
 
 test('3D Director keeps the selected stage on the canvas when Delete is pressed', async t => {

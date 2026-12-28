@@ -1,6 +1,6 @@
 import { visitCanvasMedia } from './canvas-assets.ts';
 import { copyFile, link, mkdir, rm, readdir, readFile, realpath, stat, inLibrary } from './project-files.ts';
-import { compression, compressedStream } from './archive-output.ts';
+import { collectCanvasReferencedPaths, collectSafePaths, compression, compressedStream, lightweightAssets, resolvePaddedAsset } from './archive-output.ts';
 import { cloneCanvasGraph } from './clone-canvas-graph.ts';
 import { BRAND } from '../../shared/brand.ts';
 import type { ZipFile } from 'yauzl';
@@ -163,7 +163,7 @@ async function addDirectoryToZip(
     signal?: AbortSignal;
     canvasFiles?: Set<string>;
     skipFiles?: Set<string>;
-    includeAsset?: (rel: string) => boolean;
+    assetTargets?: ReadonlyMap<string, string>;
     missing?: MissingArchiveAsset[];
   } = {},
 ): Promise<void> {
@@ -184,11 +184,10 @@ async function addDirectoryToZip(
         continue;
       }
       if (rel.startsWith('assets/')) {
-        if (opts.includeAsset && !opts.includeAsset(rel)) {
-          continue;
-        }
+        const target = opts.assetTargets ? opts.assetTargets.get(rel) : rel;
+        if (!target) continue;
         // Open each input only as JSZip consumes it, even with thousands of clips.
-        zipFolder.file(rel, Readable.from((async function* () {
+        zipFolder.file(target, Readable.from((async function* () {
           yield* createReadStream(full, { signal: opts.signal });
         })(), { objectMode: false }));
       } else if (opts.canvasFiles && (rel.endsWith('.canvas.json') || opts.canvasFiles.has(rel))) {
@@ -223,32 +222,6 @@ async function listCanvasRelFiles(projectRoot: string, listedFiles: Set<string>)
     await walk(canvasesDir, 'canvases');
   }
   return [...result];
-}
-
-function collectCanvasReferencedPaths(canvas: CanvasDocument, out: Set<string>): void {
-  const addIfSafe = (rel?: string) => {
-    if (rel && isSafeRelativeAssetPath(rel)) out.add(rel);
-  };
-  for (const node of canvas.nodes) {
-    const data = node.data;
-    addIfSafe(data.imageMask?.relativePath);
-    for (const ref of [...(data.inputAssets ?? []), ...(data.outputAssets ?? [])]) {
-      if (!ref.sourceProjectId) addIfSafe(ref.relativePath);
-    }
-    if (data.stage3d) {
-      addIfSafe(data.stage3d.glbRelativePath);
-      addIfSafe(data.stage3d.backdropImagePath);
-      for (const prop of data.stage3d.props ?? []) addIfSafe(prop.glbRelativePath);
-      for (const cam of data.stage3d.cameras ?? []) addIfSafe(cam.lastCapturePath);
-      for (const snap of data.stage3d.snapshots ?? []) addIfSafe(snap.assetPath);
-    }
-    if (data.editorTimeline) {
-      addIfSafe(data.editorTimeline.lastRenderedAssetPath);
-      for (const clip of data.editorTimeline.clips ?? []) {
-        if (!clip.sourceProjectId) addIfSafe(clip.assetPath);
-      }
-    }
-  }
 }
 
 // These two editable workflow records share a parent directory with legacy chats.
@@ -330,7 +303,6 @@ async function projectArchive(
   const rootFolder = zip.folder(slug)!;
 
   const serialize = await archiveSerializer(project.rootDir);
-  rootFolder.file('project.json', serialize(project));
 
   const inlinedAssets = new Map<string, { absPath: string; targetRelPath: string; ref: AssetRef }>();
   // An earlier import may already own the same shared path. Give this snapshot its own namespace.
@@ -343,16 +315,23 @@ async function projectArchive(
     if (!isCanonicalProjectId(ref.sourceProjectId) || (canAccessProject && !canAccessProject(ref.sourceProjectId))) {
       throw new MissingArchiveAssetsError([{ ...location, relativePath: ref.relativePath }]);
     }
-    const sourceAbs = await store.resolveAssetAbsolutePath(ref.sourceProjectId, ref.relativePath).catch(() => null);
+    const sourcePath = mode === 'lightweight' && ref.relativePath !== ref.relativePath.trim()
+      ? await resolvePaddedAsset(store, ref.sourceProjectId, ref.relativePath).catch(() => {
+          // fail-open: keep inaccessible shared references unresolved, as for an unpadded source.
+          return null;
+        })
+      : ref.relativePath;
+    if (!sourcePath) return ref;
+    const sourceAbs = await store.resolveAssetAbsolutePath(ref.sourceProjectId, sourcePath).catch(() => null);
     if (!sourceAbs) return ref;
     const info = await stat(sourceAbs).catch(() => null);
     if (!info?.isFile()) return ref;
 
-    const stripped = ref.relativePath.replace(/^assets\//, '');
+    const stripped = sourcePath.replace(/^assets\//, '');
     const targetRelPath = `assets/shared/${ref.sourceProjectId}/${snapshotId}/${stripped}`;
     if (!isSafeArchiveRelativePath(targetRelPath)) return ref;
 
-    const key = `${ref.sourceProjectId}:${ref.relativePath}`;
+    const key = `${ref.sourceProjectId}:${sourcePath}`;
     const copy: AssetRef = { ...ref, relativePath: targetRelPath };
     delete copy.sourceProjectId;
     if (!isExternalAssetUrl(copy.url)) delete copy.url;
@@ -366,14 +345,10 @@ async function projectArchive(
   const canvasRelFiles = await listCanvasRelFiles(project.rootDir, listedCanvasFiles);
   const processedCanvasFiles = new Set<string>();
   const processedCanvases: Array<{ rel: string; canvas: CanvasDocument }> = [];
-  const referencedPaths = new Set<string>();
-  if (project.coverAssetPath && isSafeRelativeAssetPath(project.coverAssetPath)) {
-    referencedPaths.add(project.coverAssetPath);
-  }
-  for (const entity of project.entities ?? []) {
-    if (entity.refAssetPath && isSafeRelativeAssetPath(entity.refAssetPath)) {
-      referencedPaths.add(entity.refAssetPath);
-    }
+  const assets = lightweightAssets(store, projectId);
+  if (mode === 'lightweight') {
+    assets.add(project, 'coverAssetPath');
+    for (const entity of project.entities ?? []) assets.add(entity, 'refAssetPath');
   }
 
   for (const rel of canvasRelFiles) {
@@ -423,11 +398,13 @@ async function projectArchive(
       updatedNodes.push({ ...node, data });
     }
     const processedCanvas: CanvasDocument = { ...normalized, nodes: updatedNodes };
-    if (mode === 'lightweight') collectCanvasReferencedPaths(processedCanvas, referencedPaths);
+    if (mode === 'lightweight') collectCanvasReferencedPaths(processedCanvas, assets.add);
     processedCanvases.push({ rel, canvas: processedCanvas });
     processedCanvasFiles.add(rel);
   }
-  const interactiveRecords = await collectInteractiveArchiveRecords(project.rootDir, mode === 'lightweight' ? referencedPaths : undefined, signal);
+  const interactiveRecords = await collectInteractiveArchiveRecords(project.rootDir, mode === 'lightweight' ? assets.add : undefined, signal);
+  const referencedPaths = await assets.resolve(inlinedAssets.values());
+  rootFolder.file('project.json', serialize(project));
 
   const assetsIndexPath = path.join(project.rootDir, 'assets-index.json');
   let mergedIndex: Record<string, AssetItem> | undefined;
@@ -436,9 +413,10 @@ async function projectArchive(
       const index = storedAssetIndex(await store.readAssetIndex(project.rootDir));
       if (mode === 'lightweight') {
         mergedIndex = Object.fromEntries(
-          Object.entries(index).filter(([key, item]) =>
-            referencedPaths.has(key) || referencedPaths.has(item.relativePath),
-          ),
+          Object.entries(index)
+            .filter(([key, item]) => referencedPaths.has(key) || referencedPaths.has(item.relativePath))
+            .map(([key, item]) => [referencedPaths.get(key) ?? key,
+              { ...item, relativePath: referencedPaths.get(item.relativePath) ?? item.relativePath }]),
         );
       } else {
         mergedIndex = { ...index };
@@ -471,7 +449,7 @@ async function projectArchive(
   // The directory walk skips child symlinks but still needs a trusted root.
   await store.resolveAssetAbsolutePath(projectId, 'assets');
   await addDirectoryToZip(rootFolder, project.rootDir, 'assets', serialize, {
-    signal, includeAsset: mode === 'lightweight' ? (rel) => referencedPaths.has(rel) : undefined,
+    signal, assetTargets: mode === 'lightweight' ? referencedPaths : undefined,
   });
   await addHiddenInteractivePosterFiles(rootFolder, store, projectId, interactiveRecords, signal);
 
@@ -573,7 +551,7 @@ async function parseArchiveZip(zip: ZipFile) {
       metadataBytes += entry.uncompressedSize;
       if (metadataBytes > 64 * 1024 * 1024) throw new Error('Archive metadata exceeds maximum allowed size');
       const canvas = storedCanvas(parseProjectFile('canvas', (await readDocument(zip, entry)).toString('utf8')));
-      collectCanvasReferencedPaths(canvas, localPaths);
+      collectCanvasReferencedPaths(canvas, collectSafePaths(localPaths));
       canvases.set(name, canvas);
     } else if (name !== 'project.json' && name !== 'assets-index.json' && !name.startsWith('assets/') &&
         !interactiveStories.has(name) && !SESSION_DIRECTORIES.some(dir => name.startsWith(dir + '/') && name.endsWith('.json'))) {

@@ -1,10 +1,26 @@
 import { canonicalizeVideoMode } from './model-capabilities.ts';
+import { isManualStoryboard } from './canvas-ports.ts';
 import { getOrderedIncomingEntries } from './media-refs.ts';
+import { storyboardText } from './scene-dialogue.ts';
 import type { AssetRef, CanvasDocument, CanvasNode, NodeType, StoryEntity } from './types.ts';
+
+function connectedText(source: CanvasNode, target?: NodeType, canvas?: CanvasDocument, planned?: ReadonlySet<string>) {
+  const { data } = source;
+  const prompt = data.prompt?.trim();
+  // The output can hold captions or an earlier brief. An image reads the current brief, or the shots without one.
+  if (target === 'image' && source.type === 'script' && isManualStoryboard(data) &&
+      data.storyIdea !== undefined && (!prompt || prompt !== data.storyIdea.trim())) {
+    return [prompt || storyboardText(data.scriptShots!),
+      ...upstreamTextParts(getOrderedIncomingEntries(canvas, source.id), planned)].join('\n\n');
+  }
+  return data.outputText?.trim() || prompt;
+}
 
 export function upstreamTextParts(
   entries: readonly { source: CanvasNode }[],
   planned?: ReadonlySet<string>,
+  target?: NodeType,
+  canvas?: CanvasDocument,
 ): string[] {
   const parts: string[] = [];
   const seen = new Set<string>();
@@ -12,7 +28,7 @@ export function upstreamTextParts(
     if (source.type !== 'text' && source.type !== 'script' && source.type !== 'director') continue;
     if (seen.has(source.id)) continue;
     seen.add(source.id);
-    const text = source.data.outputText?.trim() || source.data.prompt?.trim();
+    const text = connectedText(source, target, canvas, planned);
     if (text) parts.push(text);
     else if (planned?.has(source.id)) parts.push(`__planned_text__:${source.id}`);
   }
@@ -63,7 +79,7 @@ export function referenceRoleConflict(canvas: CanvasDocument | undefined, node: 
   });
 }
 
-function lockedReferenceImages(canvas: CanvasDocument, entities?: readonly StoryEntity[]) {
+export function lockedReferenceImages(canvas: CanvasDocument, entities?: readonly StoryEntity[]) {
   const lock = canvas.consistencyLock;
   if (!lock?.locked || !entities?.length) return [];
   const sources = new Set(entities.filter(e => lock.characterIds?.includes(e.id)).map(e => e.refNodeId));

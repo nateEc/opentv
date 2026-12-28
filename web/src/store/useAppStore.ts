@@ -22,10 +22,11 @@ import { hasConnectionContent, markConnectionChanges, reconnectScriptShots } fro
 import { completeGroups, includesWholeGroup, normalizeGroups } from '@shared/canvas-groups';
 import type { GroupPlacement, Measurements } from '@shared/group-placement';
 import { canvasPersistence, matchesSavedCanvas } from './canvasPersistence';
-import { recoveryFields, type CanvasDraft, type DraftKey } from './canvasDrafts';
+import type { CanvasDraft, DraftKey } from './canvasDrafts';
 import { watchCanvasCache, withoutCanvases } from './canvasCache';
 import { canvasUpdate, nodeSelectionChange, rememberCanvasBase } from './canvasBase';
-import { groupHistory, restoreGroupEdit } from './canvasHistory';
+import { groupHistory, historyEdit, remainingHistory, type CanvasHistorySnapshot } from './canvasHistory';
+import type { replayHistory } from './reconcileCanvas';
 import { canvasSaves as standaloneSaves, createCanvasSaves } from './canvasSaves';
 import {
   isSessionSnapshotStale,
@@ -55,7 +56,7 @@ import {
   getNodeInputPorts,
   getNodeOutputPorts,
   reconcileEdgesForNodeMode,
-  resolveConnectionPlan,
+  resolveConnectionPlan, withStoryIdea,
 } from '@shared/canvas-ports';
 import { initialModels } from '../platform/initialModels';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
@@ -191,13 +192,7 @@ export function normalizeSettingsSection(section?: string): SettingsSection {
   }
 }
 
-export interface CanvasHistorySnapshot {
-  groups?: CanvasDocument['groups'];
-  groupEdit?: { groups: NonNullable<CanvasDocument['groups']>; moved: Pick<CanvasNode, 'id' | 'position'>[]; copy?: boolean };
-  fields?: Pick<CanvasDocument, 'name' | 'viewport' | 'consistencyLock'>;
-  nodes: CanvasNode[];
-  edges: CanvasEdge[];
-}
+export type { CanvasHistorySnapshot } from './canvasHistory';
 
 export function agentDraftKey(projectId?: string | null, canvasId?: string, sessionId?: string) {
   return JSON.stringify([projectId, canvasId, sessionId]);
@@ -787,6 +782,7 @@ export interface AppState extends ConfirmationState {
 
   projectAssets: Record<string, AssetItem[]>;
   canvasMediaHealth: Record<string, MediaHealthMap>;
+  cachedTemplateVideos?: Record<string, ReadonlySet<string>>;
   allAssets: AssetItem[];
   userPresets: MaterialPreset[];
 
@@ -819,6 +815,7 @@ export interface AppState extends ConfirmationState {
   rejectedTurns: Record<string, AgentTurnInput & { shortfall?: boolean; movedFrom?: AgentTurnInput }>;
   activeSessionId: Record<string, string>;
   agentTasks: AgentTaskSummary[];
+  extractingFrames?: ReadonlySet<string>;
   focusNodeId: string | null;
   runInputFocus?: RunInputFocus;
   workflowErrors?: WorkflowErrors;
@@ -832,6 +829,7 @@ export interface AppState extends ConfirmationState {
   usageAnalytics: UsageAnalyticsSummary | null;
 
   historyPast: Record<string, CanvasHistorySnapshot[]>;
+  reconcileRecovery?: typeof replayHistory;
   historyFuture: Record<string, CanvasHistorySnapshot[]>;
   canUndo: boolean;
   canRedo: boolean;
@@ -1189,7 +1187,7 @@ useAppStore.subscribe = (listener: (state: AppState, prevState: AppState) => voi
 export function currentAgentContext() {
   return currentStore().agentContext;
 }
-
+export function currentWorkflowContext() { return currentStore().workflowContext; }
 export function setCapabilities(next: Capabilities) {
   return currentStore().setCapabilities(next);
 }
@@ -1313,20 +1311,12 @@ function createAppStore(
     const snapshot = undo ? past.at(-1) : future[0];
     if (!snapshot) return;
 
-    const target = restoreGroupEdit(current, snapshot);
-    const inverse = structuredClone(snapshot.groupEdit ? groupHistory(current, target, snapshot.groupEdit.copy) : {
-      fields: target.fields && recoveryFields(current),
-      nodes: current.nodes, edges: current.edges, groups: current.groups,
-    });
-    const nextPast = undo ? past.slice(0, -1) : [...past, inverse].slice(-50);
-    const nextFuture = undo ? [inverse, ...future].slice(0, 50) : future.slice(1);
-    const { nodes, edges, groups = [], fields } = structuredClone(target);
-    const restored = {
-      ...current,
-      ...(fields && recoveryFields(fields)),
-      nodes, edges, groups,
-      updatedAt: new Date().toISOString(),
-    };
+    const { edit: restored, inverse } = snapshot.recoveryBase
+      ? state.reconcileRecovery!(current, snapshot)
+      : historyEdit(current, snapshot);
+    restored.updatedAt = new Date().toISOString();
+    const nextPast = undo ? remainingHistory(current, snapshot, past.slice(0, -1)) : [...past, inverse].slice(-50);
+    const nextFuture = undo ? [inverse, ...future].slice(0, 50) : remainingHistory(current, snapshot, future.slice(1));
     store.setState({
       ...canvasUpdate(state, key, restored),
       historyPast: { ...state.historyPast, [key]: nextPast },
@@ -1452,29 +1442,6 @@ function createAppStore(
                 n.data.outputAssets?.length || n.data.stage3d?.cameras?.length),
           )),
     );
-  async function probeCanvasMediaHealth(
-    projectId: string,
-    canvasId: string,
-    doc: CanvasDocument | undefined,
-    timeoutMs: number,
-    postCanvas: boolean,
-  ): Promise<{ seq: number; health: MediaHealthMap | undefined }> {
-    const key = canvasKey(projectId, canvasId);
-    const seq = ++nextHealthSeq;
-    mediaHealthSeq.set(key, seq);
-    if (signal.aborted || (doc && !hasCanvasMediaRef(doc))) return { seq, health: {} };
-    try {
-      const health = await api.checkCanvasMediaHealth(
-        projectId,
-        canvasId,
-        postCanvas && doc ? { canvas: doc } : undefined,
-        AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
-      );
-      return { seq, health };
-    } catch {
-      return { seq, health: undefined };
-    }
-  }
   let modelRequest = 0;
   let cloudBalanceRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   function cancelCloudBalanceRefresh(): void {
@@ -2489,7 +2456,6 @@ function createAppStore(
     }));
     if (persist) void get().saveActiveCanvas();
   },
-
   addNode: (nodeType, opts) => {
     const { activeProjectId, activeCanvasId, canvases, defaultAspectRatio, locale } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
@@ -2633,7 +2599,7 @@ function createAppStore(
     const existingNode = current.nodes.find((n) => n.id === nodeId);
     if (!existingNode) return;
 
-    dataPatch = upscalePatch(existingNode, dataPatch, get().models);
+    dataPatch = withStoryIdea(existingNode.type, existingNode.data, upscalePatch(existingNode, dataPatch, get().models));
 
     if (existingNode.type === 'audio' && ['model', 'providerId', 'mode', 'voiceId', 'speakerVoice'].some(key => Object.hasOwn(dataPatch, key))) {
       const model = selectAudioNodeModel(get(), dataPatch.model ?? existingNode.data.model, dataPatch.providerId ?? existingNode.data.providerId);
@@ -3514,18 +3480,23 @@ function createAppStore(
     if (signal.aborted) return {};
     const key = canvasKey(projectId, canvasId);
     const targetCanvas = canvasOverride ?? get().canvases[key];
-    const { seq, health } = await probeCanvasMediaHealth(
-      projectId,
-      canvasId,
-      targetCanvas,
-      6000,
-      Boolean(canvasOverride),
-    );
-    if (health === undefined) return get().canvasMediaHealth[key] ?? {};
-    if (!signal.aborted && mediaHealthSeq.get(key) === seq) {
-      set((state) => ({ canvasMediaHealth: { ...state.canvasMediaHealth, [key]: health } }));
+    const seq = ++nextHealthSeq;
+    mediaHealthSeq.set(key, seq);
+    try {
+      const { mediaHealth, cachedTemplateVideos } = targetCanvas && !hasCanvasMediaRef(targetCanvas)
+        ? { mediaHealth: {}, cachedTemplateVideos: [] }
+        : await api.checkCanvasMediaHealth(projectId, canvasId, canvasOverride ? { canvas: canvasOverride } : undefined,
+            AbortSignal.any([signal, AbortSignal.timeout(6000)]));
+      if (!signal.aborted && mediaHealthSeq.get(key) === seq) {
+        set(state => ({
+          canvasMediaHealth: { ...state.canvasMediaHealth, [key]: mediaHealth },
+          cachedTemplateVideos: { ...state.cachedTemplateVideos, [key]: new Set(cachedTemplateVideos) },
+        }));
+      }
+      return mediaHealth;
+    } catch {
+      return get().canvasMediaHealth[key] ?? {};
     }
-    return health;
   },
 
   refreshAllAssets: async () => {
@@ -4721,7 +4692,8 @@ function createAppStore(
 
     if (event.type === 'assets:updated' && event.projectId) {
       void state.refreshProjectAssets(event.projectId);
-      if (state.activeProjectId === event.projectId && state.activeCanvasId) {
+      // New frames enter the library before the canvas that references them is ready.
+      if (event.payload?.source !== 'extracted-frame' && state.activeProjectId === event.projectId && state.activeCanvasId) {
         void state.refreshCanvasMediaHealth(event.projectId, state.activeCanvasId);
       }
       return;
@@ -4967,7 +4939,7 @@ function createAppStore(
     store, get signal() { return accountLifetime.signal; }, get setupSignal() { return setupLifetime.signal; },
     pendingSelections, bumpSessionLoadSeq, staleSessionResponse, blockingAgentSessions, refreshRemoteCanvas, prepareCanvas,
   };
-  return Object.assign(store, { setCapabilities, agentContext });
+  return Object.assign(store, { setCapabilities, agentContext, workflowContext });
 }
 
 export function previewDefaultNodeAspectRatio(

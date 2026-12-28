@@ -6,9 +6,10 @@ import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { gzipSync } from 'node:zlib';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
-import { readDirectVideoOutputs, readLocalVideoDownload } from '../server/providers/local-video-output.ts';
+import { readDirectVideoOutputs, readLocalOutputBytes, readLocalVideoDownload } from '../server/providers/local-video-output.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import { VALID_MP4_BUFFER, VALID_PNG_BUFFER, VALID_WAV_BUFFER } from './fixtures/media.ts';
 
@@ -28,6 +29,22 @@ test('video batches distinguish local downloads and stop between files on cancel
   assert.deepEqual(calls, [base + '/first.mp4', outputs[1]]);
 });
 
+test('a failed body read reports only the signature prefix and rethrows the original failure', async () => {
+  const failure = new Error('interrupted');
+  const chunks = [VALID_MP4_BUFFER.subarray(0, 3), VALID_MP4_BUFFER.subarray(3, 512)];
+  const response = new Response(new ReadableStream({
+    pull(controller) {
+      const chunk = chunks.shift();
+      if (chunk) controller.enqueue(chunk);
+      else controller.error(failure);
+    },
+  }));
+  const prefixes: Buffer[] = [];
+  await assert.rejects(readLocalOutputBytes(response, prefix => prefixes.push(prefix)), error => error === failure);
+  assert.deepEqual(prefixes, [VALID_MP4_BUFFER.subarray(0, 128)]);
+  assert.equal(response.body?.locked, false);
+});
+
 test('a 206 video download must account for the entire file and match the received bytes', async () => {
   const size = VALID_MP4_BUFFER.length;
   for (const range of [undefined, 'bytes 0-31/*', 'bytes 1-32/33', 'bytes 0-31/100', `bytes 0-${size - 1}/${size}`]) {
@@ -35,6 +52,18 @@ test('a 206 video download must account for the entire file and match the receiv
     if (range) headers.set('Content-Range', range);
     const response = new Response(new Uint8Array(VALID_MP4_BUFFER.subarray(0, 32)), { status: 206, headers });
     await assert.rejects(readLocalVideoDownload(response, 'clip.mp4'), { code: 'LOCAL_OUTPUT_INVALID' });
+  }
+});
+
+test('decoded bytes alone cannot establish a complete encoded video range', async () => {
+  const size = VALID_MP4_BUFFER.length;
+  for (const [name, value] of [['Content-Encoding', 'gzip'], ['Content-Length', size + '.0']]) {
+    const headers = new Headers({ 'Content-Range': `bytes 0-${size - 1}/${size}` });
+    headers.set(name, value);
+    const response = new Response(new Uint8Array(VALID_MP4_BUFFER), { status: 206, headers });
+    const prefixes: Buffer[] = [];
+    await assert.rejects(readLocalOutputBytes(response, prefix => prefixes.push(prefix)), { code: 'LOCAL_OUTPUT_INVALID' });
+    assert.deepEqual(prefixes, [VALID_MP4_BUFFER.subarray(0, 128)]);
   }
 });
 
@@ -62,6 +91,17 @@ for (const engine of ['tela', 'sglang'] as const) {
     const mdat = damaged.indexOf('mdat');
     assert.ok(mdat > 0);
     damaged.fill(0, mdat + 4);
+    // The first gzip member alone decodes to a playable one-second MP4.
+    const movie = execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=64x64:rate=25',
+      '-t', '4', '-c:v', 'libx264', '-g', '25', '-sc_threshold', '0', '-movflags',
+      'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1']);
+    const cut = movie.indexOf('moof', movie.indexOf('moof') + 4) - 4;
+    assert.ok(cut > 0);
+    const clip = movie.subarray(0, cut);
+    assert.equal(execFileSync(ffmpeg, ['-v', 'error', '-xerror', '-i', 'pipe:0', '-f', 'rawvideo',
+      '-pix_fmt', 'yuv420p', 'pipe:1'], { input: clip }).length, 64 * 64 * 3 / 2 * 25);
+    const firstMember = gzipSync(clip);
+    const entire = Buffer.concat([firstMember, gzipSync(movie.subarray(cut))]);
     const audioOnly = await encode('mp4', 'aac');
     let sample: Buffer = damaged;
     // An empty MP4 free box distinguishes the two clips without changing the frames.
@@ -89,6 +129,12 @@ for (const engine of ['tela', 'sglang'] as const) {
         return res.writeHead(200, { 'Content-Type': 'video/mp4; charset=binary' }).end(VALID_MP4_BUFFER);
       }
       if (route === 'GET /other.mp4') return res.writeHead(200, { 'Content-Type': 'video/mp4' }).end(alternate);
+      if (route === 'GET /short.gz' || route === 'GET /full.gz') {
+        res.writeHead(206, { 'Content-Type': 'video/mp4', 'Content-Encoding': 'gzip',
+          'Content-Range': 'bytes 0-' + (entire.length - 1) + '/' + entire.length });
+        res.flushHeaders();
+        return res.end(route === 'GET /short.gz' ? firstMember : entire);
+      }
       if (route === 'GET /sample') return res.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end(sample);
       if (route === 'GET /download') return res.writeHead(200, { 'Content-Type': 'application/download' }).end(VALID_MP4_BUFFER);
       const invalid = invalidDownloads.get(req.url ?? '');
@@ -161,6 +207,7 @@ for (const engine of ['tela', 'sglang'] as const) {
       [{ data: [{ b64_json: valid }, { b64_json: VALID_WAV_BUFFER.toString('base64') }] }, []],
       [{ data: [{ b64_json: valid }, { b64_json: Buffer.from('render failed').toString('base64') }] }, []],
       [{ outputs: ['/valid.mp4', '/partial.mp4'] }, ['GET /valid.mp4', 'GET /partial.mp4']],
+      [{ outputs: ['/valid.mp4', '/short.gz'] }, ['GET /valid.mp4', 'GET /short.gz']],
       [{ outputs: ['/valid.mp4', ' ', '/other.mp4'] }, []],
       [{ outputs: [null, '/other.mp4'] }, []],
       [{ outputs: ['/valid.mp4', { url: '/other.mp4' }] }, []],
@@ -252,6 +299,12 @@ for (const engine of ['tela', 'sglang'] as const) {
       assert.deepEqual(await readFile(target), sample);
       assert.deepEqual(calls, ['POST /v1/videos', 'GET /sample', ...(engine === 'tela' ? ['DELETE /v1/videos/job'] : [])]);
     }
+
+    result = { video_url: '/full.gz' };
+    calls.length = 0;
+    await run();
+    assert.deepEqual(await readFile(target), movie);
+    assert.deepEqual(calls, ['POST /v1/videos', 'GET /full.gz', ...(engine === 'tela' ? ['DELETE /v1/videos/job'] : [])]);
 
     // A single empty inline field can be a placeholder for a separate download.
     content = 'video';

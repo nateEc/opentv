@@ -8,6 +8,7 @@ import type { RunConfirmation, RunReview } from '@shared/run-review';
 import { apiFetch, apiUrl } from './transport';
 import { ApiError, pollJob } from './job-poll';
 export { ApiError, JobCancelledError } from './job-poll';
+import { assetTransforms } from './asset-transforms';
 import { buildAssetUrl } from '@shared/asset-urls';
 import { canUsePersonalSummary } from '@shared/workspace-billing';
 import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
@@ -472,16 +473,15 @@ export const api = {
       | ReadonlyArray<{ kind: 'image' | 'video' | 'audio'; relativePath: string; label?: string }>
       | { canvas: CanvasDocument },
     signal?: AbortSignal,
-  ): Promise<import('@shared/node-validation').MediaHealthMap> {
+  ): Promise<{ mediaHealth: import('@shared/node-validation').MediaHealthMap; cachedTemplateVideos?: string[] }> {
     const pathUrl = `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/media-health`;
     const body = Array.isArray(payload) ? { assets: payload } : payload;
-    const data = await request<unknown>(
+    return request(
       pathUrl,
       body
         ? { method: 'POST', cache: 'no-store', signal, body: JSON.stringify(body) }
         : { cache: 'no-store', signal },
     );
-    return unwrap<import('@shared/node-validation').MediaHealthMap>(data, 'mediaHealth');
   },
 
   async renameCanvas(projectId: string, canvasId: string, name: string, expectedRevision: string): Promise<CanvasDocument> {
@@ -509,7 +509,6 @@ export const api = {
       method: 'DELETE',
     });
   },
-
   async listAssets(projectId?: string, kind?: AssetItem['kind']): Promise<AssetItem[]> {
     const url = projectId ? `/projects/${encodeURIComponent(projectId)}/assets` : '/assets';
     const data = await request<unknown>(kind ? `${url}?kind=${kind}` : url);
@@ -1373,9 +1372,7 @@ export const api = {
   },
 
   async syncMcpHosts(): Promise<McpSyncResponse> {
-    return request<McpSyncResponse>('/mcp/sync', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    });
+    return request<McpSyncResponse>('/mcp/sync', { method: 'POST', body: JSON.stringify({}) });
   },
+  ...assetTransforms(request),
 };

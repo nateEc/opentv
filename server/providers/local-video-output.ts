@@ -1,5 +1,6 @@
 import { resolveMediaBinaries } from '../media/ffmpeg.ts';
 import { inspectLocalVideoOutput } from '../media/validate-media.ts';
+import { hasCompleteRange } from './local-output-download.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
 import type { LocalMediaOutput } from './local-video.ts';
 
@@ -107,26 +108,59 @@ export async function readDirectVideoOutputs(
   return outputs;
 }
 
-const binaryVideoTypes = new Set([
+const genericDownloadTypes = new Set([
   'application/octet-stream', 'application/x-octet-stream', 'binary/octet-stream', 'application/binary',
-  'application/x-binary', 'application/mp4', 'application/ogg', 'application/x-matroska',
-  'application/download', 'application/x-download', 'application/force-download',
+  'application/x-binary', 'application/download', 'application/x-download', 'application/force-download',
 ]);
+
+export function isGenericDownloadType(type: string) {
+  return !type || genericDownloadTypes.has(type);
+}
+
+const binaryVideoTypes = new Set(['application/mp4', 'application/ogg', 'application/x-matroska']);
 
 export async function readLocalVideoDownload(response: Response, sourceUrl: string, signal?: AbortSignal) {
   const mimeType = response.headers.get('content-type')?.split(';')[0].trim() || 'video/mp4';
-  if (!/^video\//i.test(mimeType) && !binaryVideoTypes.has(mimeType.toLowerCase())) {
+  const type = mimeType.toLowerCase();
+  if (!type.startsWith('video/') && !isGenericDownloadType(type) && !binaryVideoTypes.has(type)) {
     await response.body?.cancel();
     throw invalidVideoError('Local H3 returned an incompatible video content type.');
   }
-  const buffer = Buffer.from(await response.arrayBuffer());
-  // These requests fetch whole files. A 206 is usable only if it covers every byte.
-  if (response.status === 206) {
-    const range = /^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') ?? '');
-    if (!range || Number(range[1]) !== buffer.length - 1 || Number(range[2]) !== buffer.length) {
-      throw invalidVideoError('Local H3 returned an incomplete video download.');
-    }
-  }
+  const buffer = await readLocalOutputBytes(response);
   await validateVideo(buffer, signal);
   return { buffer, mimeType, sourceUrl };
+}
+
+// A failed arrayBuffer() loses every byte already received. Keep enough of
+// the decoded body to identify an interrupted download with a stale filename.
+async function readOutputBody(response: Response, onIncomplete?: (prefix: Buffer) => void) {
+  if (!onIncomplete || !response.body) return Buffer.from(await response.arrayBuffer());
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+    }
+  } catch (error) {
+    onIncomplete(Buffer.concat(chunks, Math.min(size, 128)));
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, size);
+}
+
+export async function readLocalOutputBytes(response: Response, onIncomplete?: (prefix: Buffer) => void) {
+  const buffer = await readOutputBody(response, onIncomplete);
+  // These requests fetch whole files. A 206 is usable only if it covers every byte.
+  if (!hasCompleteRange(response, buffer.length)) {
+    // A signature can identify a missing batch item, but never return the fragment as media.
+    onIncomplete?.(buffer.subarray(0, 128));
+    throw invalidVideoError('Local H3 returned an incomplete media download.');
+  }
+  return buffer;
 }

@@ -2834,8 +2834,8 @@ exec sleep 30`);
     for (const removed of ['create_session', 'generate_cast', 'start_job']) {
       assert.equal(removed in UI_CLICK_REGISTRY.remake, false);
     }
-    assert.equal(UI_CLICK_REGISTRY.canvas_run.run_stale.tier, 'core');
-    assert.equal(UI_CLICK_REGISTRY.canvas_run.run_stale.navTarget, 'none');
+    assert.deepEqual(UI_CLICK_REGISTRY.canvas_create.extract_video_frame, { tier: 'core', navTarget: 'none' });
+    assert.deepEqual(UI_CLICK_REGISTRY.canvas_run.run_stale, { tier: 'core', navTarget: 'none' });
     assert.equal('open_usage_balance' in UI_CLICK_REGISTRY.sidebar, false, 'The balance is part of the account menu button');
     assert.equal(UI_CLICK_REGISTRY.sidebar.open_account_menu.navTarget, 'popover');
 
@@ -3454,7 +3454,7 @@ it('desktop crash reports honor opt-out, retry offline, correlate symbols, and c
   const payloads = bodies.map(body => JSON.parse(body.split('\n')[2]));
   const event = payloads.find(payload => payload.event_id);
   assert.equal(event.release, 'opendesign-tv-desktop@1.2.3');
-  assert.equal(event.tags.incident_id, 'ABCD-EFGH');
+  assert.partialDeepStrictEqual(event.tags, { product_domain: 'opentv', app: 'desktop', shell_version: '1.2.3', incident_id: 'ABCD-EFGH' });
   assert.equal(event.debug_meta.images[0].debug_id, 'debug-id');
   assert.equal(payloads.find(payload => payload.status === 'crashed').attrs.release, event.release);
   next.capture('main', 'unhandled_rejection', { name: 'Error', locations: [] }, 'ABCD-EFGH', false);
@@ -3483,7 +3483,7 @@ it('desktop crash loops share a bounded send budget across restarts and purge it
   }
   assert.equal(attempts, 20);
   const file = path.join(dir, 'stable', 'outbox.json');
-  assert.equal(JSON.parse(await readFile(file, 'utf8')).queue.length, 20);
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).queue.length, 19); // Nine session pairs and the current start.
   consent = false;
   createReporter(options).sync();
   assert.equal(existsSync(file), false);

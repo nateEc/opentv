@@ -2,7 +2,8 @@ import { constants, type Stats } from 'node:fs';
 import { access, chmod, readlink, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from '../projects/project-files.ts';
+import { setTimeout as delay } from 'node:timers/promises';
+import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm, rmdir, writeFile } from '../projects/project-files.ts';
 import { assertActiveLibrary } from '../projects/library-scope.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
 import type { MediaGenerationResult } from './store.ts';
@@ -47,6 +48,56 @@ function guards(file: string, expected?: Stats) {
 }
 
 type Destination = { savedPath: string; buffer: Buffer; target: string };
+
+// mkdir is exclusive across processes. Never steal a slow writer's lock based
+// on age: it could resume in the middle of a write or a restore.
+async function withLocks(paths: string[], work: () => Promise<void>) {
+  const held: string[] = [];
+  const deadline = performance.now() + 15_000;
+  try {
+    for (const lock of [...new Set(paths)].sort()) {
+      for (;;) {
+        try {
+          await mkdir(lock);
+          held.push(lock);
+          break;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || performance.now() >= deadline) throw error;
+          await delay(25);
+        }
+      }
+    }
+    await work();
+  } finally {
+    await Promise.all(held.map(lock => rmdir(lock).catch(() => {
+      // A cleanup failure must not hide a rollback error or trigger a second save.
+      console.warn('Could not release a local media save lock.');
+    })));
+  }
+}
+
+async function publishLocked(dirs: Set<string>, outputs: Destination[]) {
+  // Lock the actual output directories even when processes use different
+  // temporary directories. Also share an inode lock with collaborators who
+  // can write existing files but cannot create siblings in that directory.
+  const inodeLock = (info: Stats) => path.join(tmpdir(), `.opentv-media-${info.dev}-${info.ino}.lock`);
+  const locks: string[] = [];
+  for (const dir of dirs) {
+    locks.push(inodeLock(await lstat(dir)));
+    try {
+      await access(dir, constants.W_OK);
+      locks.push(path.join(dir, '.opentv-media.lock'));
+    } catch (error) {
+      if (!['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    }
+  }
+  // Hard links can expose the same writable file in independent directories.
+  for (const { target } of outputs) {
+    const info = await existing(target);
+    if (info?.isFile() && info.nlink > 1) locks.push(inodeLock(info));
+  }
+  await withLocks(locks, () => publish(outputs));
+}
 
 function filename(file: string) {
   const name = path.basename(file);
@@ -294,6 +345,10 @@ async function publish(outputs: Destination[]) {
 
 export async function saveLocalMedia(result: MediaGenerationResult, target?: string, cleanup?: () => Promise<void>) {
   if (!target || !result.outputs.length) return result;
+  if (result.leftOutMovie) {
+    // The movie may stand for a failed picture. The numbered files would then shift over saved ones.
+    throw Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID' });
+  }
   const ext = path.extname(target);
   const stem = ext ? target.slice(0, -ext.length) : target;
   const outputs = result.outputs.map((output, i) => ({
@@ -316,7 +371,7 @@ export async function saveLocalMedia(result: MediaGenerationResult, target?: str
     for (const dir of dirs) writes.set(dir, gate.promise);
     try {
       await Promise.all(previous);
-      await publish(destinations);
+      await publishLocked(dirs, destinations);
     } finally {
       gate.resolve();
       for (const dir of dirs) if (writes.get(dir) === gate.promise) writes.delete(dir);

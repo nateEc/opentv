@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useReactFlow, useStore, useViewport, type Node, type ReactFlowState } from '@xyflow/react';
 import { getDefaultNodeDimensions } from '@shared/canvas-graph';
 import type { CanvasNode } from '@shared/types';
@@ -11,6 +11,51 @@ import { computeDockAnchor } from './dockAnchor';
 import { groupToolbarPosition } from './groupFocusViewport';
 
 // Isolates per-frame viewport subscriptions so panning and zooming never re-render CanvasInner.
+
+// React Flow owns the drag classes. Require a live pointer as well so a lost
+// release (window blur, cancellation) cannot leave the controls invisible.
+export function useCanvasPointer(stageRef: React.RefObject<HTMLDivElement | null>) {
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const controller = new AbortController();
+    const options = { signal: controller.signal, capture: true };
+    const release = () => stage.removeAttribute('data-pointer-held');
+    stage.addEventListener('pointerdown', () => stage.setAttribute('data-pointer-held', ''), options);
+    window.addEventListener('pointerup', release, options);
+    window.addEventListener('pointercancel', release, options);
+    window.addEventListener('blur', release, { signal: controller.signal });
+    document.addEventListener('visibilitychange', release, options);
+    return () => {
+      controller.abort();
+      release();
+    };
+  }, [stageRef]);
+}
+
+// True from the moment somebody pans or drags on the stage until they click the selected card or use its dock.
+function useMovedByHand(stageRef: React.RefObject<HTMLDivElement | null>) {
+  const [moved, setMoved] = useState(false);
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const controller = new AbortController();
+    const options = { signal: controller.signal, capture: true, passive: true };
+    const inDock = (target: EventTarget | null) => target instanceof Element && !!target.closest('.otv-param-dock-wrap');
+    // Folding would take the focus from the editor, and the next Backspace would delete the card.
+    const move = () => { if (!inDock(document.activeElement)) setMoved(true); };
+    stage.addEventListener('focusin', event => { if (inDock(event.target)) setMoved(false); }, options);
+    // On the window, because a drag that starts near the edge soon leaves the stage.
+    window.addEventListener('pointermove', () => { if (stage.hasAttribute('data-pointer-held')) move(); }, options);
+    stage.addEventListener('wheel', event => { if (!inDock(event.target)) move(); }, options);
+    stage.addEventListener('click', event => {
+      const target = event.target as Element;
+      if (target.closest('.react-flow__node.selected') && !target.closest('button')) setMoved(false);
+    }, options);
+    return () => controller.abort();
+  }, [stageRef]);
+  return moved;
+}
 
 interface StageSize {
   w: number;
@@ -58,6 +103,7 @@ export const SelectedNodeDockOverlay = React.memo(function SelectedNodeDockOverl
 }: SelectedNodeDockOverlayProps) {
   const reactFlow = useReactFlow();
   const viewport = useViewport();
+  const panning = useStore(state => state.paneDragging);
   const fallback = getDefaultNodeDimensions(node.type, node.data.aspectRatio);
   const width = measuredWidth ?? fallback.width;
   const height = measuredHeight ?? fallback.height;
@@ -72,10 +118,13 @@ export const SelectedNodeDockOverlay = React.memo(function SelectedNodeDockOverl
     () => computeDockAnchor({ type, x, y, width, height, viewport, stageW, stageH, barTop }),
     [type, x, y, width, height, viewport, stageW, stageH, barTop],
   );
+  const movedByHand = useMovedByHand(stageRef);
+  // With no room left, fold the dock instead of covering the card or undoing the move. What needs fixing stays in view.
+  const folded = movedByHand && dockAnchor.needsRoom && node.data.status !== 'error' && invalidNodeId !== node.id;
 
   React.useLayoutEffect(() => {
     const stageEl = stageRef.current;
-    if (!minimapVisible || !stageEl) return;
+    if (!minimapVisible || !stageEl || folded) return;
     const map = stageEl.querySelector<HTMLElement>('.otv-minimap');
     const dock = stageEl.querySelector('.otv-param-dock-wrap');
     const bar = stageEl.querySelector('.otv-canvas-bottom-bar');
@@ -105,7 +154,7 @@ export const SelectedNodeDockOverlay = React.memo(function SelectedNodeDockOverl
       observer?.disconnect();
       map.style.removeProperty('inset');
     };
-  }, [minimapVisible, dockAnchor, invalidNodeId, stageRef, noticeRef]);
+  }, [minimapVisible, dockAnchor, folded, invalidNodeId, stageRef, noticeRef]);
 
   const makeDockRoom = React.useEffectEvent(() => {
     if (focusNodeId) return;
@@ -128,16 +177,16 @@ export const SelectedNodeDockOverlay = React.memo(function SelectedNodeDockOverl
   }, [node.id, measuredHeight, stageSize, fitRevision]);
 
   useEffect(() => {
-    if (!dockAnchor.needsRoom || !measuredHeight) return;
+    if (panning || folded || !dockAnchor.needsRoom || !measuredHeight) return;
     const timer = window.setTimeout(() => makeDockRoom(), 120);
     return () => window.clearTimeout(timer);
-  }, [dockAnchor.needsRoom, measuredHeight, viewport]);
+  }, [dockAnchor.needsRoom, measuredHeight, viewport, panning, folded]);
 
   return (
     <NodeParamDock
       key={node.id}
       node={node}
-      anchorStyle={dockAnchor.style}
+      anchorStyle={folded ? { ...dockAnchor.style, visibility: 'hidden' } : dockAnchor.style}
       placement={dockAnchor.placement}
       popoverDirection={dockAnchor.popoverDirection}
     />

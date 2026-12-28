@@ -675,6 +675,211 @@ test('repeated single-card duplicates grow the original frame without covering i
   await canvasSaves.flushAll();
 });
 
+for (const recovered of [false, true]) test(`undoing duplicates restores the reserved group width and keeps a remote height change${recovered ? ' after draft recovery' : ''}`, async t => {
+  const { useAppStore, api, canvasSaves, server } = await loadCanvasStore(t);
+  let disk: CanvasDocument = { ...doc, nodes: nodes.slice(0, 1), edges: [], groups: [{ ...left, nodeIds: ['0'] }] };
+  const [initial] = groupFrames(disk.groups!, disk.nodes, {});
+  disk.groups![0].padding = resizePadding(disk.groups![0], 'se', 4100 - initial.width, 0);
+  api.saveCanvas = async (_: string, canvas: CanvasDocument) => (disk = structuredClone(canvas));
+  useAppStore.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': disk }, refreshCanvasMediaHealth: async () => {} });
+  const state = useAppStore.getState();
+  const size = async () => {
+    assert.ok(await canvasSaves.flushAll());
+    const [{ width, height }] = groupFrames(disk.groups!, disk.nodes, {});
+    return { width, height };
+  };
+  state.setSelectedNodeIds(['0'], 'group');
+  for (let i = 0; i < 5; i++) state.duplicateNode('0');
+  assert.deepEqual(await size(), { width: 4100, height: initial.height });
+
+  const remote = structuredClone(disk);
+  remote.updatedAt = '2099-01-01';
+  remote.groups![0].padding = resizePadding(remote.groups![0], 'se', 0, 300);
+  state.handleAppEvent({ type: 'canvas:updated', projectId: 'p', canvasId: 'a', payload: { canvas: remote } });
+
+  if (recovered) {
+    const { encodeDraft, decodeDraft, recoverDraft } = await server.ssrLoadModule('/src/store/canvasDrafts.ts');
+    const { canvases, historyPast } = useAppStore.getState();
+    const payload = encodeDraft(canvases['p:a'], historyPast['p:a'], []);
+    const draft = recoverDraft(decodeDraft(['local', '/test', 'p', 'a', 'writer'], payload), disk);
+    useAppStore.setState({ canvases: { 'p:a': draft.canvas }, historyPast: { 'p:a': draft.past }, historyFuture: { 'p:a': draft.future } });
+  }
+
+  const expected = { width: 4100, height: initial.height + 300 };
+  for (let i = 0; i < 5; i++) state.undo();
+  assert.deepEqual(await size(), expected);
+  assert.deepEqual(disk.nodes.map(n => n.id), ['0']);
+  const loose = { ...nodes[1], position: { x: 9000, y: 0 } };
+  const dropped = { ...loose, position: { x: 3200, y: 0 } };
+  assert.deepEqual(droppedGroups(disk.groups!, [...disk.nodes, loose], [...disk.nodes, dropped], {})[0].nodeIds, ['0', '1']);
+
+  for (let i = 0; i < 5; i++) state.redo();
+  assert.deepEqual(await size(), expected);
+  assert.deepEqual(disk.groups, remote.groups);
+});
+
+test('redoing a resize and duplicate from default padding preserves a matching remote resize', async t => {
+  const { useAppStore, api, canvasSaves } = await loadCanvasStore(t);
+  let disk: CanvasDocument = { ...doc, nodes: nodes.slice(0, 1), edges: [], groups: [{ ...left, nodeIds: ['0'] }] };
+  api.saveCanvas = async (_: string, canvas: CanvasDocument) => (disk = structuredClone(canvas));
+  useAppStore.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': disk }, refreshCanvasMediaHealth: async () => {} });
+  const state = useAppStore.getState();
+
+  const resizedPadding = resizePadding(disk.groups![0], 'se', 600, 0);
+  state.editGroups([{ ...disk.groups![0], padding: resizedPadding }]);
+  state.setSelectedNodeIds(['0'], 'group');
+  state.duplicateNode('0');
+  state.undo();
+  state.undo();
+  assert.ok(await canvasSaves.flushAll());
+  assert.equal(disk.groups![0].padding === undefined, true);
+
+  const remote = structuredClone(disk);
+  remote.updatedAt = '2099-01-01';
+  remote.groups![0].padding = { ...resizedPadding };
+  state.handleAppEvent({ type: 'canvas:updated', projectId: 'p', canvasId: 'a', payload: { canvas: remote } });
+
+  state.redo();
+  state.redo();
+  assert.ok(await canvasSaves.flushAll());
+  assert.equal(disk.groups![0].padding?.right, 672);
+  assert.equal(resizedPadding.right, 672);
+  const loose = { ...nodes[1], position: { x: 9000, y: 0 } };
+  const dropped = { ...loose, position: { x: 1200, y: 0 } };
+  assert.ok(droppedGroups(disk.groups!, [...disk.nodes, loose], [...disk.nodes, dropped], {})[0].nodeIds.includes('1'));
+});
+
+test('undoing a rename keeps whether a remote padding change is explicit or implicit', async t => {
+  for (const startExplicit of [false, true]) {
+    for (const remoteExplicit of [false, true]) {
+      if (startExplicit === remoteExplicit) continue;
+      const { useAppStore, api, canvasSaves } = await loadCanvasStore(t);
+      const baseGroup: CanvasGroup = {
+        ...left,
+        ...(startExplicit ? { padding: { top: 76, left: 72, right: 72, bottom: 48 } } : {}),
+      };
+      let disk: CanvasDocument = { ...doc, nodes: nodes.slice(0, 2), edges: [], groups: [baseGroup] };
+      api.saveCanvas = async (_: string, canvas: CanvasDocument) => (disk = structuredClone(canvas));
+      useAppStore.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': disk }, refreshCanvasMediaHealth: async () => {} });
+      const state = useAppStore.getState();
+      state.editGroups([{ ...disk.groups![0], name: 'Renamed' }]);
+      assert.ok(await canvasSaves.flushAll());
+
+      const remote = structuredClone(state.getActiveCanvas());
+      remote.updatedAt = '2099-01-01';
+      if (remoteExplicit) remote.groups![0].padding = { top: 76, left: 72, right: 72, bottom: 48 };
+      else delete remote.groups![0].padding;
+      state.handleAppEvent({ type: 'canvas:updated', projectId: 'p', canvasId: 'a', payload: { canvas: remote } });
+
+      state.undo();
+      assert.ok(await canvasSaves.flushAll());
+      assert.equal(disk.groups![0].name, 'A');
+      if (remoteExplicit) assert.deepEqual(disk.groups![0].padding, { top: 76, left: 72, right: 72, bottom: 48 });
+      else assert.equal(disk.groups![0].padding, undefined);
+
+      const before = structuredClone(disk.nodes);
+      const moved = before.map(n => n.id === '0' ? { ...n, position: { x: n.position.x + 30, y: n.position.y } } : n);
+      const next = droppedGroups(disk.groups!, before, moved, {});
+      const frame = groupFrames(next, moved, {})[0];
+      assert.equal(frame.x, remoteExplicit ? -72 : -42);
+    }
+  }
+});
+
+test('undoing a resize keeps whether a remote padding reset is explicit or implicit', async t => {
+  for (const startExplicit of [false, true]) {
+    for (const remoteExplicit of [false, true]) {
+      if (startExplicit === remoteExplicit) continue;
+      const { useAppStore, api, canvasSaves } = await loadCanvasStore(t);
+      const baseGroup: CanvasGroup = {
+        ...left,
+        ...(startExplicit ? { padding: { top: 76, left: 72, right: 72, bottom: 48 } } : {}),
+      };
+      let disk: CanvasDocument = { ...doc, nodes: nodes.slice(0, 2), edges: [], groups: [baseGroup] };
+      api.saveCanvas = async (_: string, canvas: CanvasDocument) => (disk = structuredClone(canvas));
+      useAppStore.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': disk }, refreshCanvasMediaHealth: async () => {} });
+      const state = useAppStore.getState();
+      state.editGroups([{ ...disk.groups![0], padding: { top: 76, left: 172, right: 72, bottom: 48 } }]);
+      assert.ok(await canvasSaves.flushAll());
+
+      const remote = structuredClone(state.getActiveCanvas());
+      remote.updatedAt = '2099-01-01';
+      if (remoteExplicit) remote.groups![0].padding = { top: 76, left: 72, right: 72, bottom: 48 };
+      else delete remote.groups![0].padding;
+      state.handleAppEvent({ type: 'canvas:updated', projectId: 'p', canvasId: 'a', payload: { canvas: remote } });
+
+      state.undo();
+      assert.ok(await canvasSaves.flushAll());
+      if (remoteExplicit) assert.deepEqual(disk.groups![0].padding, { top: 76, left: 72, right: 72, bottom: 48 });
+      else assert.equal(disk.groups![0].padding === undefined, true);
+
+      const before = structuredClone(disk.nodes);
+      const moved = before.map(n => n.id === '0' ? { ...n, position: { x: n.position.x + 30, y: n.position.y } } : n);
+      const next = droppedGroups(disk.groups!, before, moved, {});
+      const frame = groupFrames(next, moved, {})[0];
+      assert.equal(frame.x, remoteExplicit ? -72 : -42);
+      assert.equal(frame.width, remoteExplicit ? 1094 : 1064);
+    }
+  }
+});
+
+for (const explicit of [false, true]) {
+  for (const localVertical of [true, false]) {
+    test(`undoing a local ${localVertical ? 'vertical' : 'horizontal'} resize preserves a remote orthogonal resize (${explicit ? 'explicit' : 'default'} padding)`, async t => {
+      const { useAppStore, api, canvasSaves } = await loadCanvasStore(t);
+      const baseGroup: CanvasGroup = {
+        ...left,
+        nodeIds: ['0'],
+        ...(explicit ? { padding: { top: 76, left: 72, right: 72, bottom: 48 } } : {}),
+      };
+      let disk: CanvasDocument = { ...doc, nodes: nodes.slice(0, 1), edges: [], groups: [baseGroup] };
+      api.saveCanvas = async (_: string, canvas: CanvasDocument) => (disk = structuredClone(canvas));
+      useAppStore.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': disk }, refreshCanvasMediaHealth: async () => {} });
+      const state = useAppStore.getState();
+
+      const localPad = resizePadding(disk.groups![0], 'se', localVertical ? 0 : 100, localVertical ? 100 : 0);
+      state.editGroups([{ ...disk.groups![0], padding: localPad }]);
+      assert.ok(await canvasSaves.flushAll());
+
+      const remote = structuredClone(disk);
+      remote.updatedAt = '2099-01-01';
+      remote.groups![0].padding = resizePadding(remote.groups![0], 'se', localVertical ? 150 : 0, localVertical ? 0 : 150);
+      state.handleAppEvent({ type: 'canvas:updated', projectId: 'p', canvasId: 'a', payload: { canvas: remote } });
+
+      state.undo();
+      assert.ok(await canvasSaves.flushAll());
+      if (localVertical) {
+        assert.equal(disk.groups![0].padding?.bottom, 48);
+        assert.equal(disk.groups![0].padding?.right, 72 + 150);
+      } else {
+        assert.equal(disk.groups![0].padding?.right, 72);
+        assert.equal(disk.groups![0].padding?.bottom, 48 + 150);
+      }
+    });
+  }
+}
+
+test('undoing a duplicate that filled vertical space restores the reserved height and keeps a remote width change', async t => {
+  const { useAppStore, api, canvasSaves } = await loadCanvasStore(t);
+  let disk: CanvasDocument = { ...doc, nodes: nodes.slice(0, 1), edges: [], groups: [{ ...left, nodeIds: ['0'] }] };
+  disk.groups![0].padding = resizePadding(disk.groups![0], 'se', 0, 1500);
+  const [reserved] = groupFrames(disk.groups!, disk.nodes, {});
+  api.saveCanvas = async (_: string, canvas: CanvasDocument) => (disk = structuredClone(canvas));
+  useAppStore.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': disk }, refreshCanvasMediaHealth: async () => {} });
+  const state = useAppStore.getState();
+  state.setSelectedNodeIds(['0'], 'group');
+  assert.ok(state.duplicateNode('0').position.y > 0);
+  assert.ok(await canvasSaves.flushAll());
+  const remote = structuredClone(disk);
+  remote.updatedAt = '2099-01-01';
+  remote.groups![0].padding = resizePadding(remote.groups![0], 'se', 300, 0);
+  state.handleAppEvent({ type: 'canvas:updated', projectId: 'p', canvasId: 'a', payload: { canvas: remote } });
+  state.undo();
+  assert.ok(await canvasSaves.flushAll());
+  const [frame] = groupFrames(disk.groups!, disk.nodes, {});
+  assert.deepEqual([frame.width, frame.height], [reserved.width + 300, reserved.height]);
+});
+
 test('the node menu duplicates into the source group using live measurements, regardless of selection', async t => {
   const { useAppStore, api, canvasSaves } = await loadCanvasStore(t);
   api.saveCanvas = async (_: string, canvas: CanvasDocument) => canvas;

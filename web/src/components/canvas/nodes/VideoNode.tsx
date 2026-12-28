@@ -1,4 +1,5 @@
-import { useInlineVideo } from '@/components/common/InlineVideo';
+import { FrameControls, useNodeFramePlayer } from '../FrameControls';
+import { frameKey, frameVersion } from '../extractFrame';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import React, { useCallback, useLayoutEffect, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
@@ -36,6 +37,9 @@ import { NodeFrame } from './NodeFrame';
 import { activeVisualTake, measuredSpecs, outputDuration } from '@/utils/takeSpecs';
 
 interface VideoTransportHudProps {
+  nodeId: string;
+  nodeData: CanvasNodeData;
+  initialTime: number;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   videoUrl: string;
   ensurePlayer: () => void;
@@ -47,6 +51,9 @@ interface VideoTransportHudProps {
 }
 
 const VideoTransportHud: React.FC<VideoTransportHudProps> = ({
+  nodeId,
+  nodeData,
+  initialTime,
   videoRef,
   videoUrl,
   ensurePlayer,
@@ -60,6 +67,7 @@ const VideoTransportHud: React.FC<VideoTransportHudProps> = ({
     useMediaScrubber({
       mediaRef: videoRef,
       mediaKey: videoUrl,
+      initialTime,
       duration,
     });
   const maxDuration = duration > 0 ? duration : 1;
@@ -88,6 +96,7 @@ const VideoTransportHud: React.FC<VideoTransportHudProps> = ({
         onTrack={onSeekEnd}
       />
       <span className="otv-video-hud-time">{formatMediaTime(duration, duration)}</span>
+      <FrameControls id={nodeId} nodeData={nodeData} trigger="transport_hud" />
       <Button
         type="button"
         variant="plain"
@@ -145,7 +154,8 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const take = activeVisualTake(nodeData);
   const output = nodeData.outputAssets?.[0];
   const { url: videoUrl, retryPreview } = useMediaPreviewUrl(activeProjectId, id, nodeData);
-  const { videoRef, mounted, togglePlay, ensurePlayer } = useInlineVideo(videoUrl);
+  const version = frameVersion(nodeData);
+  const { videoRef, mounted, posterRef, hasPoster, togglePlay, ensurePlayer, resume } = useNodeFramePlayer(id, version, videoUrl);
   const fileDuration = outputDuration(nodeData) ?? 0;
 
   const [muted, setMuted] = useState(false);
@@ -211,7 +221,8 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   const preview = () => {
     videoRef.current?.pause();
-    openMediaLightbox({ kind: 'video', url: videoUrl, title: nodeData.label, subtitle: previewSubtitle });
+    openMediaLightbox({ kind: 'video', url: videoUrl, title: nodeData.label, subtitle: previewSubtitle,
+      extractFrameContext: version ? { id, key: frameKey(useAppStore.getState(), id), version } : undefined });
   };
 
   const applyQuickMode = (
@@ -341,6 +352,9 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             preview();
           }}
         >
+          {(mounted || hasPoster) && (
+            <canvas ref={posterRef} className="otv-frame-poster" hidden={mounted} onClick={togglePlay} />
+          )}
           {mounted ? (
             <video
               key={videoUrl}
@@ -352,13 +366,13 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               onLoadedMetadata={onLoadedMetadata}
               onClick={togglePlay}
             />
-          ) : (
+          ) : !hasPoster && (
             // RecoverableMedia starts its timeout when this node mounts.
             <MediaThumbnail src={videoUrl} kind="video" loading="eager" onLoadedMetadata={onLoadedMetadata} onClick={togglePlay} />
           )}
 
           {/* LibTV-style overlaid minimal transport bar */}
-          <VideoTransportHud
+          <VideoTransportHud key={'hud-' + (version ?? videoUrl)} nodeId={id} nodeData={nodeData} initialTime={resume}
             videoRef={videoRef}
             videoUrl={mounted ? videoUrl : ''}
             ensurePlayer={ensurePlayer}
