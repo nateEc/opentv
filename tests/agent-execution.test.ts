@@ -152,12 +152,37 @@ test('empty extraction never supplies a demo cast or creates materials from a pr
   for (const text of ['Fade to black.', 'A cyber city at night.']) {
     const result = await extractProjectEntities(store, providers, ids[0], { text, createCharacterNodes: true });
     assert.deepEqual(result.createdNodes, []);
+    assert.deepEqual(result.entities, before.entities);
     assert.deepEqual(result.project.entities, before.entities);
   }
   assert.deepEqual((await store.getProject(ids[0])).entities, before.entities);
   assert.deepEqual((await store.getCanvas(...ids)).nodes, canvas.nodes);
   assert.equal(material.mock.callCount(), 0);
 });
+
+for (const [initial, next] of [
+  [['Mira'], ['Sam']],
+  [['Mira', 'Sam'], ['Sam', 'Alex']],
+]) {
+  test(`extracting ${next.join(', ')} after ${initial.join(', ')} keeps character sheets separate`, async t => {
+    const { ids, store, providers } = await setup(t);
+    const extract = (names: string[]) => {
+      providers.generateText = async () => ({ text: JSON.stringify(names.map(name => ({ name }))), model: 'text' });
+      return extractProjectEntities(store, providers, ids[0], { text: names.join(', '), createCharacterNodes: true });
+    };
+    const first = await extract(initial);
+    assert.equal(first.createdNodes.length, initial.length);
+    const second = await extract(next);
+    assert.equal(second.createdNodes.length, 1);
+    const [added] = second.createdNodes;
+    assert.equal(second.entities.at(-1)?.refNodeId, added.id);
+    const canvas = await store.getCanvas(...ids);
+    for (const sheet of first.createdNodes) {
+      assert.deepEqual(canvas.nodes.find(node => node.id === sheet.id)?.position, sheet.position);
+      assert.ok(added.position.x >= sheet.position.x + 320);
+    }
+  });
+}
 
 test('an unavailable extractor cannot persist an invented character or scene', async t => {
   const { ids, store, providers } = await setup(t);

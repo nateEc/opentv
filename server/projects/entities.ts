@@ -246,7 +246,7 @@ ${sourceText}
   opts.signal?.throwIfAborted();
   opts.onPersist?.();
   await reconcileSaveRevision();
-  if (!extracted.length) return { entities: [], project, canvas, createdNodes: [] };
+  if (!extracted.length) return { entities: project.entities ?? [], project, canvas, createdNodes: [] };
 
   // Merge with existing entities by name (preserving existing refAssetPath / refNodeId if present)
   const merged = [...(project.entities ?? [])];
@@ -277,8 +277,13 @@ ${sourceText}
       .resolveNodeModelBinding?.({ nodeType: 'image', mode: 'text-to-image', aspectRatio: '16:9' })
       .catch(() => undefined);
     const newNodes: CanvasNode[] = [];
-    for (let i = 0; i < characters.length; i++) {
-      const char = characters[i];
+    const sheetY = -220;
+    const spacing = 320;
+    let nextX = 100;
+    for (const { position } of canvas.nodes) {
+      if (position.y === sheetY) nextX = Math.max(nextX, position.x + spacing);
+    }
+    for (const char of characters) {
       if (char.refNodeId && canvas.nodes.some((n) => n.id === char.refNodeId)) {
         continue;
       }
@@ -286,10 +291,7 @@ ${sourceText}
       const node: CanvasNode = {
         id: nodeId,
         type: 'image',
-        position: {
-          x: 100 + i * 320,
-          y: -220,
-        },
+        position: { x: nextX, y: sheetY },
         data: {
           label: `${views} · ${char.name}`,
           nodeType: 'image',
@@ -303,6 +305,7 @@ ${sourceText}
         },
       };
       char.refNodeId = nodeId;
+      nextX += spacing;
       newNodes.push(node);
       createdNodes.push(node);
     }
