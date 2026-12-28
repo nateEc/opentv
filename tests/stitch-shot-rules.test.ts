@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
-import { canvasSources, matchStitchAssets, resolveStitchShots, stitchSources } from '../shared/stitch-sources.ts';
+import { canvasSources, matchStitchAssets, resolveStitchShots, scheduleVoices, stitchSources } from '../shared/stitch-sources.ts';
 import type { AssetRef, CanvasDocument } from '../shared/types.ts';
 import { ffmpegMedia, type StitchAudioInput } from '../server/media/ffmpeg.ts';
 import { exportProjectZip, importCanvasFromZip } from '../server/projects/archive.ts';
@@ -190,9 +190,23 @@ test('shared and template bundles keep shot links, captions and voices in anothe
   }
 });
 
+test('voices without a clip fill free cuts and never delay a voice tied to one', () => {
+  const cuts = [0, 1, 2, 3];
+  const plan = (voices: Array<{ durationSec: number; clipIndex?: number }>) => [...scheduleVoices(voices, cuts).entries()]
+    .sort(([a], [b]) => voices.indexOf(a) - voices.indexOf(b)).map(([, start]) => start);
+  const short = { durationSec: 0.3 };
+  assert.deepEqual(plan([{ ...short }, { ...short }, { ...short }]), [0, 1, 2]);
+  assert.deepEqual(plan([{ durationSec: 1.5 }, { ...short }]), [0, 1.5]);
+  assert.deepEqual(plan([{ ...short, clipIndex: 3 }, { ...short }, { ...short }]), [3, 0, 1]);
+  assert.deepEqual(plan([{ durationSec: 1.5 }, { ...short, clipIndex: 1 }]), [2, 1]);
+  assert.deepEqual(plan([{ ...short, clipIndex: 2 }, { durationSec: 1.5, clipIndex: 1 }]), [2.5, 1]);
+  assert.deepEqual(plan([...cuts.map(clipIndex => ({ ...short, clipIndex })), { ...short }]), [0, 1, 2, 3, 0.5]);
+});
+
 test('reused storyboards keep each caption and voice with its clip after shots are removed or reordered', async t => {
   // Reuse detaches a shot whose panel and clip are both gone.
-  for (const [id, shots] of [['E15', 'Az B2'], ['E16', 'A1 Bz C3'], ['E18'], ['E19']]) {
+  for (const [id, shots] of [['E15', 'Az B2'], ['E16', 'A1 Bz C3'], ['E18'], ['E19'],
+    ['E20', 'A1 Bz C3'], ['E21']]) {
     const { server, project, canvas, media } = await fixture(t, true);
     const { store, templateStore } = server;
     const row = stitchCases.find(r => r.id === id)!;

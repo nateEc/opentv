@@ -81,14 +81,36 @@ function matchPanels(
   });
 }
 
-// Voices share one playback cursor, so those tied to a clip must follow cut order.
-// Explicit start times, unbound voices, music and sound effects keep their places.
-export function orderVoicesByClip<T extends { role?: string; startSec?: number; clipIndex?: number }>(tracks: T[]): T[] {
-  const indexed = (track: T) => (track.role ?? 'voiceover') === 'voiceover' &&
-    track.startSec === undefined && track.clipIndex !== undefined;
-  const voices = tracks.filter(indexed).sort((a, b) => a.clipIndex! - b.clipIndex!);
-  let next = 0;
-  return tracks.map(track => indexed(track) ? voices[next++] : track);
+interface Voice { durationSec: number; clipIndex?: number }
+
+// Voices never overlap. Those tied to a clip claim their cut first, in cut order.
+// The rest keep their own order and take the next cut with room, or else the first gap.
+export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[]): Map<T, number> {
+  const starts = new Map<T, number>();
+  const busy: Array<{ start: number; end: number }> = [];
+  function place(voice: T, start: number) {
+    const end = start + Math.max(0.5, voice.durationSec);
+    starts.set(voice, start);
+    busy.push({ start, end });
+    return end;
+  }
+  const cutOf = (voice: T) => voice.clipIndex === undefined ? undefined : cuts[voice.clipIndex];
+  let cursor = 0;
+  for (const voice of voices.filter(v => cutOf(v) !== undefined).sort((a, b) => a.clipIndex! - b.clipIndex!)) {
+    cursor = place(voice, Math.max(cursor, cutOf(voice)!));
+  }
+  cursor = 0;
+  let nextCut = 0;
+  for (const voice of voices.filter(v => cutOf(v) === undefined)) {
+    const length = Math.max(0.5, voice.durationSec);
+    const options = [...cuts.slice(nextCut), ...busy.map(b => b.end).sort((a, b) => a - b), cursor]
+      .map(start => Math.max(cursor, start));
+    const chosen = options.findIndex(start => busy.every(b => start + length <= b.start || start >= b.end));
+    if (nextCut + chosen < cuts.length) nextCut += chosen + 1;
+    else nextCut = cuts.length;
+    cursor = place(voice, options[chosen]);
+  }
+  return starts;
 }
 
 function planShotAudio(

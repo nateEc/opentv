@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from '../projects/project-files.ts';
 import { publishStitch, sidecarMetadata, SubtitleRestoreError } from './stitch-output.ts';
 import { renderCaptions } from './appkit-captions.ts';
-import { orderVoicesByClip } from '../../shared/stitch-sources.ts';
+import { scheduleVoices } from '../../shared/stitch-sources.ts';
 import { incomingTransition, transitionDurationSec } from '../../shared/editor-transition.ts';
 import type { ShotCaption, SubtitleStyleKind } from '../../shared/editor-subtitle.ts';
 import { editorAss } from './editor-captions.ts';
@@ -989,11 +989,18 @@ export async function alignSequentialAudioTracks(
     cursor += dur;
   }
 
-  let voiceoverIdx = 0;
+  const voices: Array<{ track: StitchAudioInput; durationSec: number; clipIndex?: number }> = [];
+  for (const track of tracks) {
+    if (track.startSec !== undefined || track.role === 'bgm' || track.role === 'sfx') continue;
+    // An unreadable or empty file reserves three seconds.
+    const durationSec = await probeMedia(track.path, signal).then(p => p.durationSec > 0 ? p.durationSec : 3, () => 3);
+    voices.push({ track, durationSec, clipIndex: track.clipIndex });
+  }
+  const starts = scheduleVoices(voices, clipStartTimes);
   let nextVoiceoverSec = 0;
   let sfxIdx = 0;
   const aligned: StitchAudioInput[] = [];
-  for (const track of orderVoicesByClip(tracks)) {
+  for (const track of tracks) {
     signal?.throwIfAborted();
     if (track.startSec !== undefined) {
       aligned.push(track);
@@ -1023,23 +1030,9 @@ export async function alignSequentialAudioTracks(
       continue;
     }
 
-    const mappedStart =
-      track.clipIndex !== undefined ? clipStartTimes[track.clipIndex] : undefined;
-    const slotStart = mappedStart ?? clipStartTimes[voiceoverIdx] ?? nextVoiceoverSec;
-    const startSec = Math.max(nextVoiceoverSec, slotStart);
-    let audioDur = 3;
-    try {
-      const probe = await probeMedia(track.path, signal);
-      if (probe.durationSec > 0) {
-        audioDur = probe.durationSec;
-      }
-    } catch {
-      // Keep default duration fallback
-    }
-    nextVoiceoverSec = startSec + Math.max(0.5, audioDur);
-    voiceoverIdx =
-      track.clipIndex !== undefined ? Math.max(voiceoverIdx, track.clipIndex + 1) : voiceoverIdx + 1;
-
+    const voice = voices.find(item => item.track === track)!;
+    const startSec = starts.get(voice)!;
+    nextVoiceoverSec = Math.max(nextVoiceoverSec, startSec + Math.max(0.5, voice.durationSec));
     aligned.push({
       ...track,
       startSec: Number(startSec.toFixed(3)),
