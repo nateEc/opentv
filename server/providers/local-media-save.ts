@@ -47,7 +47,7 @@ function guards(file: string, expected?: Stats) {
   } };
 }
 
-type Destination = { savedPath: string; buffer: Buffer; target: string };
+type Destination = { savedPath: string; buffer: Buffer; target: string; keepGif?: boolean };
 
 function filename(file: string) {
   const name = path.basename(file);
@@ -207,6 +207,13 @@ function undoNewFile(file: Destination, next: string, staged: Stats) {
   });
 }
 
+// A movie named .gif can stand for a GIF that failed. Never replace that saved GIF with another picture.
+async function assertNotGif(file: string) {
+  if ((await existing(file))?.isFile() && localImageMime(await readFile(file)) === 'image/gif') {
+    throw Object.assign(new Error('A movie took the place of a saved GIF.'), { code: 'LOCAL_OUTPUT_INVALID' });
+  }
+}
+
 async function publish(outputs: Destination[]) {
   const stages = new Map<string, string>();
   const identities = new Set<string>();
@@ -246,6 +253,7 @@ async function publish(outputs: Destination[]) {
           await chmod(backup, 0o600);
         }
         await access(backup, constants.R_OK);
+        if (output.keepGif && localImageMime(output.buffer) !== 'image/gif') await assertNotGif(backup);
         files.push({ ...output, previous, backup });
       } else {
         const next = path.join(stage, String(i));
@@ -306,7 +314,7 @@ export async function saveLocalMedia(result: MediaGenerationResult, target?: str
     filename(first);
     await mkdir(path.dirname(first), { recursive: true });
     const destinations = await Promise.all(outputs.map(async ({ buffer, savedPath }) =>
-      ({ buffer, savedPath, target: await resolveTarget(savedPath) })));
+      ({ buffer, savedPath, target: await resolveTarget(savedPath), keepGif: result.leftOutMovie })));
     if (new Set(destinations.map(file => file.target)).size !== destinations.length) {
       throw new Error('Multiple outputs resolve to the same file.');
     }
@@ -318,13 +326,7 @@ export async function saveLocalMedia(result: MediaGenerationResult, target?: str
     for (const dir of dirs) writes.set(dir, gate.promise);
     try {
       await Promise.all(previous);
-      // A GIF saved where a movie named .gif was left out means that the movie replaced it.
-      for (const slot of result.movieSlots ?? []) {
-        const file = await resolveTarget(outputPath(slot));
-        if ((await existing(file))?.isFile() && localImageMime(await readFile(file)) === 'image/gif') {
-          throw Object.assign(new Error('A movie took the place of a saved GIF.'), { code: 'LOCAL_OUTPUT_INVALID' });
-        }
-      }
+      if (result.leftOutMovie) await assertNotGif(await resolveTarget(outputPath(outputs.length)));
       await publish(destinations);
     } finally {
       gate.resolve();

@@ -101,7 +101,7 @@ export interface LocalImageGenerationOptions {
 }
 
 export interface LocalGenerationResult {
-  outputs: LocalMediaOutput[]; movieSlots?: number[];
+  outputs: LocalMediaOutput[]; leftOutMovie?: boolean;
   predictionId?: string;
 }
 

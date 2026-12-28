@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { setImmediate } from 'node:timers/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProviderService } from '../server/providers/store.ts';
@@ -519,27 +520,41 @@ for (const engine of ['comfyui', 'freevideo']) {
 }
 
 it('looks for a saved GIF again on every save', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'opentv-movie-slot-'));
+  const root = await mkdtemp(join(tmpdir(), 'opentv-left-out-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const target = join(root, 'f.png');
   const second = join(root, 'f-2.png');
   const batch = (...buffers: Buffer[]) => ({
     modelId: 'm', providerId: 'p', outputs: buffers.map(buffer => ({ buffer, mimeType: 'image/png' })),
   });
-  const save = (slot: number) => saveLocalMedia({ ...batch(png, png), movieSlots: [slot] }, target);
+  const save = (...buffers: Buffer[]) => saveLocalMedia({ ...batch(...buffers), leftOutMovie: true }, target);
+  const staged = async () => {
+    while (!(await readdir(root)).some(name => name.startsWith('.opentv-media-'))) await setImmediate();
+  };
   await mkdir(target);
-  const error = await save(1).then(() => assert.fail(), cause => cause);
+  const error = await save(png, png).then(() => assert.fail(), cause => cause);
   assert.ok(error instanceof LocalMediaSaveError);
   await rm(target, { recursive: true });
   const other = saveLocalMedia(batch(png, gif, png), target);
-  await assert.rejects(save(1), { code: 'LOCAL_OUTPUT_INVALID' }); // waits for the batch above
+  await staged();
+  await assert.rejects(save(png, png), { code: 'LOCAL_OUTPUT_INVALID' }); // waits for the batch above
   await other;
   await assert.rejects(error.retrySave(), { code: 'LOCAL_OUTPUT_INVALID' });
+  await assert.rejects(save(png, png, png), { code: 'LOCAL_OUTPUT_INVALID' });
   assert.deepEqual(await readFile(second), gif);
+  await save(png, gif); // a new GIF
   await saveLocalMedia(batch(png, png, gif), target);
-  await assert.rejects(save(2), { code: 'LOCAL_OUTPUT_INVALID' });
+  await assert.rejects(save(png, png), { code: 'LOCAL_OUTPUT_INVALID' });
+  await rm(join(root, 'f-3.png'));
   await error.retrySave();
-  await save(1); // the same batch again
+  await save(png, png); // the same batch again
+  await rm(target);
+  await rm(second);
+  const last = save(png, png);
+  await staged();
+  await writeFile(second, gif); // another program
+  await assert.rejects(last);
+  assert.deepEqual(await readFile(second), gif);
 });
 
 it('saves both pictures when an extra movie shares its name with a sidecar', async t => {
