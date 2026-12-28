@@ -115,15 +115,15 @@ export function computeDockAnchor(input: DockAnchorInput): DockAnchor {
     }
   }
   // If the lower dock would hide the grab area, use whichever edge leaves
-  // more of the card exposed. Keep both action rows and a 24px prompt.
-  const grabHeight = 44;
+  // more of the card exposed. Include the centered 32px audio play button.
+  const grabHeight = type === 'audio' ? Math.max(44, (input.height / 2 + 16) * viewport.zoom) : 44;
   const topInset = 8;
-  const protectCard = input.allowCardOverlap && visualDock && roomBelow < compactHeight &&
+  const protectCard = input.allowCardOverlap && roomBelow < compactHeight &&
     bottomSafeEdge - compactHeight < nodeTopY + grabHeight;
   const useTop = protectCard && nodeBottomY - topInset > bottomSafeEdge - nodeTopY;
   const available = useTop ? nodeBottomY - topInset : bottomSafeEdge - nodeTopY;
   const dockHeight = protectCard
-    ? Math.min(compactHeight, Math.max(176, Math.floor(available - grabHeight)))
+    ? Math.min(compactHeight, Math.max(visualDock ? 114 : 176, Math.floor(available - grabHeight)))
     : compactHeight;
   const preferredTop = belowTop + Math.min(6, Math.max(0, roomBelow - estimatedDockH));
   const clampedTop = useTop ? topInset : input.allowCardOverlap
@@ -147,6 +147,7 @@ export function computeDockAnchor(input: DockAnchorInput): DockAnchor {
       top: `${Math.round(clampedTop)}px`,
       bottom: 'auto',
       transform: 'translateX(-50%)',
+      '--otv-dock-compact': protectCard && visualDock && dockHeight < 176 ? '1' : undefined,
       '--otv-dock-max-h': `${useTop ? Math.min(dockHeight, maxHeight) : maxHeight}px`,
       '--otv-dock-popover-max-h': `${popoverMaxHeight}px`,
     } as CSSProperties,

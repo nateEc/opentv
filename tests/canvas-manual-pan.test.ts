@@ -4,10 +4,15 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { makeValidWav } from './fixtures/media.ts';
 import { cleanupServerHome, createServer } from './fixtures/server.ts';
 import { launchBrowser, resolveChromeBinary } from './helpers/browser.ts';
 
-async function openCanvas(t: TestContext, width: number, height: number, type: 'image' | 'video', aspectRatio: '9:16' | '16:9') {
+async function openCanvas(
+  t: TestContext, width: number, height: number,
+  type: 'image' | 'video' | 'audio' | 'text' | 'script',
+  aspectRatio?: '9:16' | '16:9', player = false,
+) {
   const executablePath = resolveChromeBinary();
   const webDistDir = resolve('web/dist');
   if (!executablePath || !existsSync(join(webDistDir, 'index.html'))) {
@@ -28,13 +33,18 @@ async function openCanvas(t: TestContext, width: number, height: number, type: '
   page.setDefaultTimeout(5000);
   await page.setViewport({ width, height });
   const { project, canvas } = await handle.store.createProject({ name: 'Canvas composition' });
+  const audio = player ? {
+    audioTrackKind: 'sfx' as const, mode: 'text-to-sfx', model: 'elevenlabs/sfx-v3/text-to-sound-effects',
+    outputAssets: [await handle.store.saveAssetBuffer(project.id, { filename: 'tone.wav', buffer: makeValidWav(5) })],
+  } : {};
   await handle.store.updateCanvas(project.id, canvas.id, {
     nodes: [{ id: 'card', type, position: { x: 260, y: 160 },
-      data: { label: type, nodeType: type, status: 'idle', aspectRatio, prompt: 'A lighthouse at dawn' } }],
+      data: { label: type, nodeType: type, status: 'idle', ...audio, aspectRatio, prompt: 'A lighthouse at dawn' } }],
   });
   await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
   await page.locator('.react-flow__node').click({ offset: { x: 50, y: 22 } });
-  await page.waitForFunction(() => {
+  await page.waitForSelector('.otv-param-dock');
+  if (aspectRatio && width > 640) await page.waitForFunction(() => {
     const card = document.querySelector('.react-flow__node.selected')?.getBoundingClientRect();
     const dock = document.querySelector('.otv-param-dock')?.getBoundingClientRect();
     return card && dock && dock.height >= 200 && dock.top >= card.bottom;
@@ -54,7 +64,7 @@ async function openCanvas(t: TestContext, width: number, height: number, type: '
     const visible = ['.otv-dock-prompt-input', '[data-testid="dock-run-btn"]'].every(selector => {
       const el = document.querySelector(selector)!;
       const box = el.getBoundingClientRect();
-      return box.height > 0 && box.top >= dock.top && box.bottom <= dock.bottom &&
+      return box.height >= 24 && box.top >= dock.top && box.bottom <= dock.bottom &&
         el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
     });
     return visible && dock.bottom <= rect('.otv-canvas-bottom-bar').top - 8;
@@ -130,5 +140,58 @@ for (const [type, width, height] of [['image', 800, 600], ['video', 760, 540]] a
     assert.equal(await viewport(), initial);
     assert.ok(await controls());
     assert.ok(reachable, 'the restored dock must leave a grab area on the card');
+  });
+}
+
+for (const [type, width, height, player] of [
+  ['audio', 980, 640, true], ['audio', 980, 640, false], ['text', 980, 640, false],
+  ['script', 980, 640, false], ['image', 620, 440, false], ['video', 640, 460, false],
+] as const) {
+  test(`pan leaves the ${type}${player ? ' player' : ''} reachable at ${width} × ${height}`, async t => {
+    const tiny = type === 'image' || type === 'video';
+    const context = await openCanvas(t, width, height, type, tiny ? '16:9' : undefined, player);
+    if (!context) return;
+    const { page, viewport, controls, expectOverlays } = context;
+    await expectOverlays(false);
+    await new Promise(resolve => setTimeout(resolve, 400));
+    const stage = await page.$eval('.otv-flow-wrap', el => el.getBoundingClientRect().toJSON());
+    const card = await page.$eval('.react-flow__node.selected', el => el.getBoundingClientRect().toJSON());
+    const edge = await page.$eval('.otv-canvas-bottom-bar', el => el.getBoundingClientRect().top - 12);
+    const initial = await viewport();
+    const dx = stage.left + stage.width / 2 - card.left - card.width / 2;
+    // Center zoomed-out cards between the two dock positions. On the larger
+    // canvas pan into the lower dock, just short of the normal flip threshold.
+    const dy = (tiny ? (stage.top + edge + 8 - card.height) / 2 : stage.top + 266) - card.top;
+    const x = stage.left + 6;
+    const y = stage.top + 48;
+    await page.mouse.move(x, y);
+    await page.mouse.down({ button: 'middle' });
+    await page.mouse.move(x + dx, y + dy, { steps: 8 });
+    await expectOverlays(true);
+    const panned = await viewport();
+    await page.mouse.up({ button: 'middle' });
+    await expectOverlays(false);
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert.notEqual(panned, initial);
+    assert.equal(await viewport(), panned);
+    assert.ok(await controls());
+    if (player) {
+      await page.click('.otv-audio-play-btn');
+      await page.waitForFunction(() => {
+        const audio = document.querySelector('.otv-audio-player audio');
+        return audio instanceof HTMLAudioElement && !audio.paused && audio.currentTime > 0.1;
+      });
+      return;
+    }
+    const reachable = await page.$eval('.react-flow__node.selected', el => {
+      const box = el.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      for (let y = box.top + 16; y <= box.bottom - 16; y += 2) {
+        if ([-14, 0, 14].every(dy => [-14, 0, 14].every(dx =>
+          el.contains(document.elementFromPoint(x + dx, y + dy))))) return true;
+      }
+      return false;
+    });
+    assert.ok(reachable, 'the dock must leave a grab area on the card');
   });
 }
