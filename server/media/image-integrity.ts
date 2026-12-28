@@ -1,6 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import { Writable } from 'node:stream';
 import { createInflate } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { createWriteStream, mkdtemp, rename, rm } from '../projects/project-files.ts';
@@ -205,12 +206,14 @@ async function portraitPngEnd(handle: FileHandle, size: number) {
       }
     }
   }
-  await pipeline(compressed(), createInflate(), async chunks => {
-    for await (const data of chunks) {
+  // Unused bytes after the zlib trailer can end the readable side early.
+  // Keep feeding the writable side until the chunk walk verifies IEND.
+  await pipeline(compressed(), createInflate(), new Writable({
+    write(data, _encoding, callback) {
       remaining -= data.length;
-      if (remaining < 0) throw new Error('Excess PNG image data');
-    }
-  });
+      callback(remaining < 0 ? new Error('Excess PNG image data') : null);
+    },
+  }));
   return remaining === 0 ? end : 0;
 }
 

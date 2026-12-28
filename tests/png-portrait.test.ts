@@ -25,12 +25,13 @@ function portrait(damage: string, padding: number) {
   if (damage === 'removed') payload = Buffer.concat([payload.subarray(0, 24000), payload.subarray(27000)]);
   if (damage === 'zeroed') payload.fill(0, 24000, 27000);
   if (damage === 'short') payload = deflateSync(pixels.subarray(row.length));
+  if (damage === 'missing-trailer') payload = payload.subarray(0, -4);
   return Buffer.concat([png.subarray(0, 33), pngChunk('IDAT', payload.subarray(0, 11321)),
     pngChunk('IDAT', payload.subarray(11321)), png.subarray(-12), Buffer.alloc(padding)]);
 }
 
 for (const padding of [0, 70_000]) {
-  for (const damage of ['removed', 'zeroed', 'short', 'intact', 'compressed', 'compressed-zeroed', 'excess']) {
+  for (const damage of ['removed', 'zeroed', 'short', 'intact', 'compressed', 'compressed-zeroed', 'excess', 'missing-trailer']) {
     test('PNG portrait with ' + damage + ' image data and ' + padding + ' trailing bytes', async t => {
       const dir = await mkdtemp(join(tmpdir(), 'portrait-idat-'));
       t.after(() => rm(dir, { recursive: true, force: true }));

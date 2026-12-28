@@ -10,6 +10,7 @@ import { after, before, test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { Hono } from 'hono';
 import { PNG } from 'pngjs';
+import { pngChunk } from './fixtures/media.ts';
 import { parse } from 'yaml';
 import { REPO_ROOT } from '../server/paths.ts';
 import { detectRemakeShots, resolveMediaBinaries, videoEncoderArgs } from '../server/media/ffmpeg.ts';
@@ -167,6 +168,33 @@ test('cast route registers a reusable material and an accessible portrait', asyn
   assert.equal(f.images.length, 1);
   assert.deepEqual(await f.store.listProjects(), []);
 });
+
+for (const size of [256, 512, 1024]) {
+  test('cast registers a ' + size + 'px portrait with unused final IDAT bytes', async t => {
+    const f = await fixture(t);
+    const pixels = new PNG({ width: size, height: size });
+    for (let i = 0; i < size * size; i++) {
+      pixels.data[i * 4] = i % size;
+      pixels.data[i * 4 + 1] = Math.floor(i / size);
+      pixels.data[i * 4 + 2] = 66;
+      pixels.data[i * 4 + 3] = 255;
+    }
+    const png = PNG.sync.write(pixels);
+    const payload = png.subarray(41, -16);
+    assert.equal(payload.length, png.readUInt32BE(33));
+    const final = Buffer.alloc(65_536);
+    assert.ok(payload.length < final.length);
+    payload.copy(final);
+    const source = Buffer.concat([png.subarray(0, 33), pngChunk('IDAT', final), png.subarray(-12)]);
+    f.provider.generateImage = async () => media(source, 'image/png');
+    const cast = await f.request('cast/generate', { description: 'A pilot' }, 201);
+    const photo = await f.app.request(cast.item.imageUrl);
+    assert.equal(photo.status, 200);
+    const decoded = PNG.sync.read(Buffer.from(await photo.arrayBuffer()));
+    assert.deepEqual([decoded.width, decoded.height], [size, size]);
+    assert.ok(decoded.data.equals(pixels.data));
+  });
+}
 
 function blockCleanup(t: TestContext, prefix: string) {
   const remove = files.rm;
