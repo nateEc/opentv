@@ -9,9 +9,11 @@ import path from 'node:path';
 import { after, before, test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { Hono } from 'hono';
+import { PNG } from 'pngjs';
 import { parse } from 'yaml';
 import { REPO_ROOT } from '../server/paths.ts';
 import { detectRemakeShots, resolveMediaBinaries, videoEncoderArgs } from '../server/media/ffmpeg.ts';
+import { writePortrait } from '../server/media/image-integrity.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
 import { ProjectStore, writeJsonAtomic } from '../server/projects/store.ts';
 import { pickClosestDuration } from '../shared/model-capabilities.ts';
@@ -166,29 +168,61 @@ test('cast route registers a reusable material and an accessible portrait', asyn
   assert.deepEqual(await f.store.listProjects(), []);
 });
 
-test('a busy staging directory after publishing does not orphan the saved portrait', async t => {
-  const f = await fixture(t);
+function blockCleanup(t: TestContext, prefix: string) {
   const remove = files.rm;
+  const blocked = new Set<string>();
   const cleanup = t.mock.method(files, 'rm', async (...args: Parameters<typeof remove>) => {
-    if (path.basename(String(args[0])).startsWith('.opentv-portrait-')) {
+    if (path.basename(String(args[0])).startsWith(prefix)) {
+      blocked.add(String(args[0]));
       throw Object.assign(new Error(String(args[0])), { code: 'EBUSY' });
     }
     return remove(...args);
   });
   const warnings = t.mock.method(console, 'warn', () => {});
   syncBuiltinESMExports();
-  try {
+  t.after(async () => {
+    cleanup.mock.restore();
+    syncBuiltinESMExports();
+    for (const folder of blocked) await remove(folder, { recursive: true, force: true });
+  });
+  return () => {
+    assert.ok(blocked.size);
+    const messages = warnings.mock.calls.map(call => call.arguments.join(' ')).join('\n');
+    assert.match(messages, /EBUSY/);
+    for (const folder of blocked) assert.ok(!messages.includes(path.dirname(folder)));
+    if (prefix === 'opentv-png-') {
+      const options = cleanup.mock.calls.find(call => blocked.has(String(call.arguments[0])))?.arguments[1];
+      assert.ok(options?.recursive && (options.maxRetries ?? 0) > 0);
+    }
+  };
+}
+
+for (const prefix of ['.opentv-portrait-', 'opentv-png-']) {
+  test('a busy ' + prefix + ' directory does not orphan the saved portrait', async t => {
+    const f = await fixture(t);
+    f.provider.generateImage = async () => media(Buffer.concat([image, Buffer.alloc(70_000)]), 'image/png');
+    const checkWarning = blockCleanup(t, prefix);
     const cast = await f.request('cast/generate', { description: 'A pilot', name: 'Pilot' }, 201);
     const library = await f.request('library?kind=character&q=pilot');
     assert.ok(library.items.some((item: { id: string }) => item.id === cast.item.id));
-    assert.equal((await f.app.request(cast.item.imageUrl)).status, 200);
-    const messages = warnings.mock.calls.map(call => call.arguments.join(' ')).join('\n');
-    assert.match(messages, /EBUSY/);
-    assert.ok(!messages.includes(f.root));
-  } finally {
-    cleanup.mock.restore();
-    syncBuiltinESMExports();
-  }
+    const photo = await f.app.request(cast.item.imageUrl);
+    assert.equal(photo.status, 200);
+    const decoded = PNG.sync.read(Buffer.from(await photo.arrayBuffer()));
+    assert.deepEqual([decoded.width, decoded.height], [128, 96]);
+    assert.ok(decoded.data.equals(PNG.sync.read(image).data));
+    checkWarning();
+  });
+}
+
+test('busy PNG input cleanup preserves the decoder error', async t => {
+  const input = path.join(dir, 'padded.png');
+  await files.writeFile(input, Buffer.concat([image, Buffer.alloc(70_000)]));
+  const checkWarning = blockCleanup(t, 'opentv-png-');
+  const failure = new Error('decoder failed');
+  await assert.rejects(writePortrait(input, path.join(dir, 'out.png'), 'png_pipe', async () => {
+    throw failure;
+  }), error => error === failure);
+  checkWarning();
 });
 
 test('direct URLs stream media by MIME, reject private redirects and enforce size before saving', async t => {

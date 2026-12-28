@@ -1,10 +1,10 @@
 import { createReadStream } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { createInflate } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { createWriteStream, mkdtemp, rename, rm } from '../projects/project-files.ts';
+import { withTempDirectory } from '../temp-directory.ts';
 
 export const MEDIA_WINDOW_BYTES = 64 * 1024;
 
@@ -220,16 +220,13 @@ export async function withPngPayload<T>(
   file: string | FileHandle, end: number, consume: (input: string) => Promise<T>, signal?: AbortSignal,
 ): Promise<T> {
   signal?.throwIfAborted();
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-png-'));
-  try {
+  return withTempDirectory('opentv-png-', async dir => {
     const input = path.join(dir, 'frame.png');
     const range = { start: 0, end: end - 1 };
     const stream = typeof file === 'string' ? createReadStream(file, range) : file.createReadStream({ ...range, autoClose: false });
     await pipeline(stream, createWriteStream(input, { flags: 'wx', mode: 0o600 }), { signal });
-    return await consume(input);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+    return consume(input);
+  });
 }
 
 // FFmpeg may write a partial frame and exit successfully after logging a
