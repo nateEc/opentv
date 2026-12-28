@@ -106,6 +106,8 @@
   {"id": "E23", "shots": "A- B!", "clips": "12", "entry": "E", "voices": "A", "connect": "A", "script": true, "sub": "A/-", "voice": "A/-"},
   {"id": "E24", "shots": "A! B-", "clips": "12", "entry": "E", "voices": "B", "connect": "B", "script": true, "sub": "-/B", "voice": "-/B"},
   {"id": "E25", "shots": "B2", "clips": "123", "entry": "E", "voices": "BX", "connect": "BX", "sub": "-/B/-", "voice": "X~X/X~X/X~B", "tracks": "B2 X"},
+  {"id": "E26", "shots": "A!|B2", "clips": "12", "entry": "E", "script": true, "sub": "A/B", "voice": "A/B"},
+  {"id": "E27", "shots": "A! C!|B2", "clips": "12", "entry": "E", "voices": "AB", "connect": "AB", "script": true, "sub": "A/B", "voice": "A/B"},
   {"id": "B5", "shots": "A- Bd C3", "clips": "132", "links": "R1 T2", "entry": "B", "sub": "A/C/-", "voice": "A/C/B"},
   {"id": "M4", "shots": "", "clips": "12", "links": "R1 T2", "entry": "M", "voices": "AB", "sub": "-/-", "voice": "A/B", "tracks": "A B"},
   {"id": "M-01a", "shots": "A1 B2", "clips": "32", "nodes": "132", "empty": "1", "sub": "-/B", "voice": "A/B"},

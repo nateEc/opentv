@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { remapClonedShotBindings } from '../../shared/canvas-graph.ts';
+import { isDetachedScript, remapClonedShotBindings } from '../../shared/canvas-graph.ts';
 import { isWorkflowSource } from '../../shared/media-refs.ts';
 import type { CanvasGraph } from '../../shared/canvas-groups.ts';
 import { cloneConnections } from './clone-connections.ts';
@@ -20,11 +20,8 @@ export function cloneCanvasGraph(source: CanvasGraph) {
   remapClonedShotBindings(nodes, idMap);
   // A script whose shots all just lost their visuals has nothing left to give the editor it fed. Keeping that
   // edge would caption replacement clips by position, as a new edge does on purpose.
-  const emptied = new Set(source.nodes.filter(({ id, data }) => {
-    const shots = nodes.find(node => node.id === idMap.get(id))?.data.scriptShots ?? [];
-    return shots.every(shot => shot.visualBindingDetached) &&
-      shots.some((_, i) => !data.scriptShots![i].visualBindingDetached);
-  }).map(node => node.id));
+  const emptied = new Set(source.nodes
+    .filter((node, i) => isDetachedScript(nodes[i]) && !isDetachedScript(node)).map(node => node.id));
   const editors = new Set(source.nodes.filter(node => node.type === 'editor').map(node => node.id));
   const edges = source.edges.filter(edge => !(emptied.has(edge.source) && editors.has(edge.target)));
   return { nodes, ...cloneConnections({ ...source, edges }, idMap) };

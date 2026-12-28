@@ -1,4 +1,4 @@
-import type { AspectRatio, CanvasEdge, CanvasNode, NodeType } from './types.ts';
+import type { AspectRatio, CanvasEdge, CanvasNode, NodeType, ScriptShot } from './types.ts';
 
 export type AlignMode = 'left' | 'top' | 'center-y' | 'distribute-x';
 
@@ -159,6 +159,17 @@ export function remapClonedShotBindings(nodes: readonly CanvasNode[], idMap: Rea
       if (shot.audioNodeId) shot.audioNodeId = idMap.get(shot.audioNodeId);
     }
   }
+}
+
+export const isDetachedScript = ({ data }: CanvasNode) =>
+  Boolean(data.scriptShots?.length && data.scriptShots.every(shot => shot.visualBindingDetached));
+
+// A direct editor edge pairs shots with clips by position. A detached shot takes part only when
+// its whole script is detached, and after every shot that still has a claim to a clip.
+export function shotsByEditorPosition(nodes: readonly CanvasNode[], shots: readonly ScriptShot[]) {
+  const reconnected = new Set(nodes.filter(isDetachedScript).flatMap(node => node.data.scriptShots ?? []));
+  const entries = shots.map((shot, index) => [shot, index] as const);
+  return [...entries.filter(([shot]) => !shot.visualBindingDetached), ...entries.filter(([shot]) => reconnected.has(shot))];
 }
 
 // Saved shot bindings identify the current version even after reload. Do not infer

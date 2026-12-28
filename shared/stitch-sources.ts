@@ -86,7 +86,7 @@ interface Voice { durationSec: number; clipIndex?: number }
 // Voices never overlap. Those tied to a clip start at their cut, or once the one before ends.
 // The rest keep their own order and take the next cut with room. If that would cut a
 // recording short, they fill the earliest gaps. A tied voice is delayed to make room
-// only when that saves every recording. It never plays before its cut.
+// only when that saves more narration. It never plays before its cut.
 export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], videoEnd: number): Map<T, number> {
   const cutOf = (voice: T) => voice.clipIndex === undefined ? undefined : cuts[voice.clipIndex];
   const tied = voices.filter(v => cutOf(v) !== undefined).sort((a, b) => a.clipIndex! - b.clipIndex!);
@@ -138,12 +138,9 @@ export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], vid
   }, 0);
   const atCuts = fill(cuts);
   // Without both kinds of voice there is nothing to rearrange.
-  if (!tied.length || !free.length || !lost(atCuts)) return atCuts;
-  const inGaps = fill([]);
-  if (!lost(inGaps)) return inGaps;
-  const delayed = interleave();
-  if (!lost(delayed)) return delayed;
-  return lost(inGaps) < lost(atCuts) ? inGaps : atCuts;
+  if (!tied.length || !free.length) return atCuts;
+  // Earlier plans keep more voices at their cuts, so a later one must lose less.
+  return [fill([]), interleave()].reduce((best, plan) => lost(plan) < lost(best) - 0.001 ? plan : best, atCuts);
 }
 
 function planShotAudio(

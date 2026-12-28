@@ -37,7 +37,7 @@ import { canSkipWork, isImageLimit, withoutBlockedBranches } from './blocked-bra
 import { bindExecutionProvider, requireUpscaleReview, validateBindings, validateInputMedia, type GenerationGateway, type NodeModelValidationContext } from './execution-provider.ts';
 export type { GeneratedMediaOutput, NodeModelValidationContext } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
-import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
+import { shotsByEditorPosition, getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import { getAllSelectedPresetIds, hasDelimitedPresetSnippet } from '../../shared/node-presets.ts';
 import { computeEstimatedCostUsd } from '../../shared/model-presets.ts';
@@ -206,7 +206,7 @@ function resolveEditorShots(
     if (id && !clipIndex.has(id)) clipIndex.set(id, index);
   });
 
-  // Only a direct editor edge supplies a position for a detached shot, and only if its whole script was detached.
+  // Only a direct editor edge supplies a position for a detached shot.
   const hasVisual = (shot: ScriptShot) => shot.videoNodeId || shot.imageNodeId;
   const matched = new Map<number, ScriptShot>();
   const bind = (shot: ScriptShot, position?: number) => {
@@ -218,7 +218,7 @@ function resolveEditorShots(
     }
   };
   if (connectedShots.length) {
-    connectedShots.forEach((shot, index, all) => { if (!shot.visualBindingDetached || all.every(s => s.visualBindingDetached)) bind(shot, index); });
+    for (const [shot, index] of shotsByEditorPosition(canvas.nodes, connectedShots)) bind(shot, index);
   } else {
     const visualIds = new Set(canvas.nodes.filter(n => n.type === 'image' || n.type === 'video').map(n => n.id));
     const children = new Map<string, string[]>();

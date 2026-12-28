@@ -205,8 +205,9 @@ test('voices without a clip work around tied voices unless that would cut a reco
   assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short }, { durationSec: 2.5 }]), [1, 0, 1.3]);
   assert.deepEqual(plan([{ ...short, clipIndex: 2 }, { durationSec: 1.4 }, { durationSec: 1.4 }, { durationSec: 0.4 }]),
     [2.8, 0, 1.4, 3.1]);
-  // Delaying a tied voice is pointless when a recording is lost either way.
-  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { durationSec: 5 }]), [1, 1.3]);
+  // An overfull video keeps as much narration as it can, and leaves tied voices alone when that gains nothing.
+  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { durationSec: 5 }]), [5, 0]);
+  assert.deepEqual(plan([{ durationSec: 1.5, clipIndex: 3 }, { ...short }]), [3, 0]);
 });
 
 test('reused storyboards keep each caption and voice with its clip after shots are removed or reordered', async t => {
@@ -214,7 +215,7 @@ test('reused storyboards keep each caption and voice with its clip after shots a
   // E22 and E25 have a long standalone voice X. It fits beside voice B only in one gap, or before it.
   for (const [id, shots] of [['E15', 'Az B2'], ['E16', 'A1 Bz C3'], ['E18'], ['E19'],
     ['E20', 'A1 Bz C3'], ['E21'], ['E22'],
-    ['E23', 'A- Bz'], ['E24', 'Az B-'], ['E25']]) {
+    ['E23', 'A- Bz'], ['E24', 'Az B-'], ['E25'], ['E26'], ['E27']]) {
     const { server, project, canvas, media } = await fixture(t, true, { E22: 1.5, E25: 2.4 }[id as string]);
     const { store, templateStore } = server;
     const row = stitchCases.find(r => r.id === id)!;
