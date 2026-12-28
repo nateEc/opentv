@@ -43,6 +43,7 @@
         "nodeType": "script",
         "status": "idle",
         "mode": "manual",
+        "storyIdea": "",
         "autoCreateWorkflow": false,
         "aspectRatio": "9:16",
         "prompt": "Product to show in every shot: [a pocket clip-on book light, a flat petrol-blue spring clip, a single round brass pivot and a slim ivory light bar with rounded ends, unbranded].",

@@ -6,12 +6,14 @@ import type { AssetRef, CanvasDocument, CanvasNode, NodeType, StoryEntity } from
 
 function connectedText(source: CanvasNode, target?: NodeType, canvas?: CanvasDocument, planned?: ReadonlySet<string>) {
   const { data } = source;
+  const prompt = data.prompt?.trim();
   // The output can hold captions or an earlier brief. An image reads the current brief, or the shots without one.
-  if (target === 'image' && source.type === 'script' && data.visualBrief && isManualStoryboard(data)) {
-    return [data.prompt?.trim() || storyboardText(data.scriptShots!),
+  if (target === 'image' && source.type === 'script' && isManualStoryboard(data) &&
+      data.storyIdea !== undefined && (!prompt || data.prompt !== data.storyIdea)) {
+    return [prompt || storyboardText(data.scriptShots!),
       ...upstreamTextParts(getOrderedIncomingEntries(canvas, source.id), planned)].join('\n\n');
   }
-  return data.outputText?.trim() || data.prompt?.trim();
+  return data.outputText?.trim() || prompt;
 }
 
 export function upstreamTextParts(

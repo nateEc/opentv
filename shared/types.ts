@@ -387,7 +387,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   height?: number;
   presets?: NodeStylePresets;
   scriptShots?: ScriptShot[];
-  visualBrief?: boolean; // The prompt of a manual storyboard describes its images. See withVisualBrief.
+  storyIdea?: string; // A manual storyboard prompt that differs from this is its visual brief. See withStoryIdea.
   adaptContinuity?: {
     assetId: string;
     status: 'observed' | 'unavailable';

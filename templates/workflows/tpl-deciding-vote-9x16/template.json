@@ -45,7 +45,7 @@
         "mode": "manual",
         "aspectRatio": "9:16",
         "autoCreateWorkflow": false,
-        "visualBrief": true,
+        "storyIdea": "",
         "prompt": "Lead: [a 38-year-old billionaire founder with a blunt black bob, an ivory suit and a burgundy scarf]. Setting: [a walnut boardroom above the city at dawn, warm light from the right].",
         "scriptShots": [
           {

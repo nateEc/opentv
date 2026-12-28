@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -7,7 +7,7 @@ import { exportProjectZip, importProjectZip } from '../server/projects/archive.t
 import { ProjectStore } from '../server/projects/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { buildTextNodeDataFromContent } from '../shared/asset-drop.ts';
-import type { CanvasNodeData, ScriptShot } from '../shared/types.ts';
+import type { CanvasDocument, CanvasNodeData, ScriptShot } from '../shared/types.ts';
 import { upstreamTextParts } from '../shared/canvas-inputs.ts';
 import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
 import { resolveNodeModeSwitchPatch } from '../web/src/components/canvas/nodeModeSelection.ts';
@@ -22,15 +22,15 @@ const shots: ScriptShot[] = ['Arrival', 'Departure', 'Return'].map((title, index
   scene: 'Platform ' + index, dialogue: 'Caption ' + index, visualPrompt: 'A distinct angle ' + index,
 }));
 
-// Without a mark the storyboard is like those saved before briefs were marked.
-async function storyboard(t: TestContext, { imagePrompt = '', generate = false, visualBrief }: { imagePrompt?: string; generate?: boolean; visualBrief?: boolean } = {}) {
+// Without storyIdea the storyboard is like those saved before the field existed.
+async function storyboard(t: TestContext, { imagePrompt = '', generate = false, storyIdea }: { imagePrompt?: string; generate?: boolean; storyIdea?: string } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'manual-script-image-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = new ProjectStore(dir);
   const { project, canvas } = await store.createProject({ name: 'Night train' });
   let ids: [string, string] = [project.id, canvas.id];
   const { node: script } = await store.addNode(...ids, {
-    type: 'script', data: { mode: 'manual', prompt: original, scriptShots: shots, visualBrief },
+    type: 'script', data: { mode: 'manual', prompt: original, scriptShots: shots, storyIdea },
   });
   const { node: image } = await store.addNode(...ids, { type: 'image', data: { prompt: imagePrompt } });
   await store.connectNodes(...ids, { source: script.id, sourceHandle: 'out_text', target: image.id, targetHandle: 'prompt' });
@@ -78,7 +78,7 @@ function edited(rows: ScriptShot[], fields: Partial<ScriptShot>) {
 }
 
 test('editing or clearing a caption keeps the visual brief of a template', async t => {
-  const { update, render } = await storyboard(t, { imagePrompt: frame, visualBrief: true });
+  const { update, render } = await storyboard(t, { imagePrompt: frame, storyIdea: '' });
   assert.equal(await render(), frame + '\n\n' + original);
   for (const dialogue of ['Updated caption', '']) {
     const patch = edited(shots, { dialogue });
@@ -133,7 +133,7 @@ for (const mode of ['chat', 'director']) {
 }
 
 test('generating again ends the earlier visual brief', async t => {
-  const { update, runScript, render } = await storyboard(t, { generate: true, visualBrief: true });
+  const { update, runScript, render } = await storyboard(t, { generate: true, storyIdea: '' });
   await update({ mode: 'chat' });
   await update({ prompt: 'Old idea' });
   const { node } = await runScript();
@@ -153,8 +153,55 @@ test('an imported shot list cannot override edits to those shots', async t => {
   assert.equal(await render(), patch.outputText);
 });
 
+for (const source of ['generated', 'imported']) {
+  test(`reverting the prompt of ${source} shots restores the edited shots`, async t => {
+    const { update, runScript, transfer, render } = await storyboard(t, { generate: true });
+    let { prompt, scriptShots } = buildTextNodeDataFromContent(JSON.stringify(shots), 'shots.json');
+    if (source === 'generated') {
+      prompt = 'Old idea';
+      await update({ mode: 'chat', prompt, scriptShots: [] });
+      const { node } = await runScript();
+      scriptShots = node.data.scriptShots;
+      await update(toManual(node.data));
+    }
+    await update({ prompt, ...manualScript(scriptShots!) });
+    const patch = edited(scriptShots!, { scene: 'Edited pier' });
+    await update(patch);
+    await update({ prompt: 'Optimized' });
+    assert.equal(await render(), 'Optimized');
+    await runScript();
+    await update({ prompt });
+    assert.equal(await render(), patch.outputText);
+    const again = edited(scriptShots!, { scene: 'Edited harbor' });
+    await update(again);
+    await transfer();
+    assert.equal(await render(), again.outputText);
+  });
+}
+
+test('reverting a separate brief sends that brief again', async t => {
+  const { update, runScript, render } = await storyboard(t, { storyIdea: '' });
+  await update({ prompt: 'Optimized' });
+  await runScript();
+  await update({ prompt: original });
+  assert.equal(await render(), original);
+});
+
+for (const id of ['tpl-borrowed-moon', 'tpl-page-light', 'tpl-deciding-vote-9x16']) {
+  test(`${id} keeps its brief in the image request after a caption edit`, async () => {
+    const { nodes, edges } = JSON.parse(await readFile(new URL(`../templates/workflows/${id}/template.json`, import.meta.url), 'utf8')) as CanvasDocument;
+    const source = nodes.find(n => n.type === 'script')!;
+    const images = nodes.filter(n => n.type === 'image' && edges.some(e => e.source === source.id && e.target === n.id));
+    assert.ok(images.length);
+    source.data = { ...source.data, ...edited(source.data.scriptShots!, { dialogue: 'New caption' }) };
+    for (const image of images) {
+      assert.deepEqual(upstreamTextParts([{ source }], undefined, image.type), [source.data.prompt]);
+    }
+  });
+}
+
 test('a visual brief and its connected text survive a lightweight transfer', async t => {
-  const { update, runScript, connectText, transfer, render } = await storyboard(t, { visualBrief: true });
+  const { update, runScript, connectText, transfer, render } = await storyboard(t, { storyIdea: '' });
   await connectText();
   await runScript();
   await transfer();
@@ -169,14 +216,14 @@ test('a visual brief and its connected text survive a lightweight transfer', asy
 });
 
 test('other consumers of a storyboard still read its output', async t => {
-  const { update } = await storyboard(t, { visualBrief: true });
+  const { update } = await storyboard(t, { storyIdea: '' });
   const { node: source } = await update({ outputText: 'Selected take' });
   for (const target of ['text', 'video', 'audio', 'editor'] as const) {
     assert.deepEqual(upstreamTextParts([{ source }], undefined, target), ['Selected take']);
   }
 });
 
-test('typing a brief on the canvas marks it, and undo restores the generated storyboard', async t => {
+test('typing a brief on the canvas records the idea, and undo restores the generated storyboard', async t => {
   const { useAppStore, api } = await loadCanvasStore(t);
   api.saveCanvas = async (_: string, saved: unknown) => saved;
   const data = { label: 'Script', nodeType: 'script', prompt: 'Old idea', ...manualScript(shots) } as CanvasNodeData;
@@ -184,9 +231,9 @@ test('typing a brief on the canvas marks it, and undo restores the generated sto
   useAppStore.setState({ activeProjectId: 'p', activeCanvasId: 'c', canvases: { 'p:c': canvas } });
   const current = () => Object.values(useAppStore.getState().canvases as Record<string, typeof canvas>)[0].nodes[0].data;
   useAppStore.getState().updateNode('s', edited(shots, { dialogue: 'Hello' }), false);
-  assert.equal(current().visualBrief, undefined);
+  assert.equal(current().storyIdea, undefined);
   useAppStore.getState().updateNode('s', { prompt: 'Foggy station' }, false, true);
-  assert.equal(current().visualBrief, true);
+  assert.equal(current().storyIdea, 'Old idea');
   useAppStore.getState().undo();
-  assert.equal(current().visualBrief, undefined);
+  assert.equal(current().storyIdea, undefined);
 });

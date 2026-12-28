@@ -55,7 +55,7 @@ import {
   getNodeInputPorts,
   getNodeOutputPorts,
   reconcileEdgesForNodeMode,
-  resolveConnectionPlan, withVisualBrief,
+  resolveConnectionPlan, withStoryIdea,
 } from '@shared/canvas-ports';
 import { initialModels } from '../platform/initialModels';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
@@ -2633,7 +2633,7 @@ function createAppStore(
     const existingNode = current.nodes.find((n) => n.id === nodeId);
     if (!existingNode) return;
 
-    dataPatch = withVisualBrief(existingNode.type, existingNode.data, upscalePatch(existingNode, dataPatch, get().models));
+    dataPatch = withStoryIdea(existingNode.type, existingNode.data, upscalePatch(existingNode, dataPatch, get().models));
 
     if (existingNode.type === 'audio' && ['model', 'providerId', 'mode', 'voiceId', 'speakerVoice'].some(key => Object.hasOwn(dataPatch, key))) {
       const model = selectAudioNodeModel(get(), dataPatch.model ?? existingNode.data.model, dataPatch.providerId ?? existingNode.data.providerId);
