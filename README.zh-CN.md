@@ -2,6 +2,10 @@
 
 <p align="center"><strong>🎬 Higgsfield &amp; LibTV 开源替代 —— 💸 成本直降 10 倍，🚀 打造百万播放爆款与 10 万美金 AI 短剧</strong></p>
 
+> [!TIP]
+> **☁️ 不想装桌面端或折腾本地配置？直接在浏览器体验 [OpenTV 云端短剧/漫剧工作台](https://open-design.ai/studio/studios/tv?utm_source=github&utm_medium=referral&utm_campaign=repo_to_cloud&utm_content=opentv_top_zh)。**
+> 免安装、免显卡、免配 API Key，直接二创 200+ 爆款短剧与漫剧模板一键成片。**[立即在线创作 →](https://open-design.ai/studio/studios/tv?utm_source=github&utm_medium=referral&utm_campaign=repo_to_cloud&utm_content=opentv_top_zh)**
+
 <p align="center">
   <img src="docs/assets/readme/opentv-hero.zh-CN.webp" width="100%" alt="OpenTV —— Higgsfield & LibTV 开源替代。用 22 个本地 AI Agent 与 1/10 成本多模态模型，在无限画布上一站式创作 9:16 短剧、漫剧与商业大片。">
 </p>
@@ -24,7 +28,7 @@
 
 <div align="center">
 
-[English](README.md) · **简体中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Bahasa Indonesia](README.id.md) · [ภาษาไทย](README.th.md) · [Türkçe](README.tr.md) · [Español](README.es.md) · [Deutsch](README.de.md)
+[English](README.md) · **简体中文** · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Bahasa Indonesia](README.id.md) · [ภาษาไทย](README.th.md) · [Türkçe](README.tr.md) · [Español](README.es.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
 
 </div>
 
@@ -107,15 +111,17 @@
 ```sh
 git clone https://github.com/nexu-io/opentv.git
 cd opentv && npm install && npm run build
-cd desktop && npm install && npm run dev
+npm --prefix desktop install && npm --prefix desktop run dev
 ```
 
-### 2. 一行命令接入 22 个本地编程 Agent（BYOA）
+### 2. 接入本地编程代理（BYOA）
 
-自动写入宿主机配置、安装内置 Skill 并完成协议握手自检（详见 [`install.md`](install.md)，也可在 Studio `/mcp-hub` 页面一键配置）：
+请在仓库根目录（包含 `desktop/` 的那一层）执行下面两条命令。如果桌面应用正在运行，请在根目录另开一个终端。使用其他代理时，把 `codex` 换成一个宿主名称，例如 `claude`、`agy`、`cursor`、`opencode`、`workbuddy` 或 `dsh`。
+
+安装命令会写入内置技能并测试本地 MCP 服务。若输出包含 `agentRegistration`，请在 Studio 的 `/mcp-hub` 选择对应客户端的配置，或按 [`install.md`](install.md) 填写传输参数。然后在客户端内刷新 MCP 并调用 `opentv_list_projects` 验证连接。
 
 ```sh
-npm run setup -- --host codex   # 支持：claude | agy | cursor | opencode | workbuddy | deepseek
+npm run setup -- --host codex
 npm run mcp:check
 ```
 
@@ -350,7 +356,7 @@ OpenTV 内置 **210+ 套一键复刻视频模板**（覆盖短剧、国风漫剧
 
 ### 接入本地 Agent（零扫码 · 独立 `/mcp-hub` 页面）
 
-通过受管 Stdio（`~/.opentv/run-mcp.mjs`）或本地 Streamable HTTP（`http://127.0.0.1:41730/mcp`）开放全套无头能力：免扫码、本地素材直导、无人工并发限制、SHA-256 乐观锁、1200s 长视频超时。运行 `npm run setup -- --host <agent>` 或打开 `/mcp-hub` 一键配置：
+通过受管 Stdio（`~/.opentv/run-mcp.mjs`）或本地 Streamable HTTP（`http://127.0.0.1:41730/mcp`）开放全套无头能力：免扫码、本地素材直导、无人工并发限制、SHA-256 乐观锁、1200s 长视频超时。运行 `npm run setup -- --host codex` 或打开 `/mcp-hub` 一键配置：
 
 <p>
   <a href="#codex-setup"><img src="docs/assets/readme/agents/codex-badge.svg" width="138" height="32" alt="Codex CLI" /></a>&nbsp;&nbsp;
@@ -388,7 +394,9 @@ OpenTV 内置 **210+ 套一键复刻视频模板**（覆盖短剧、国风漫剧
 - <a id="codex-setup"></a>**Codex CLI**：`npm run setup -- --host codex`（或配置 `http://127.0.0.1:41730/mcp` + `tool_timeout_sec = 1200`）
 - <a id="claude-setup"></a>**Claude Code**：`npm run setup -- --host claude`，运行 `/mcp` 确认就绪
 - <a id="antigravity-setup"></a>**Antigravity**：`npm run setup -- --host agy`
-- <a id="deepseek-setup"></a>**DeepSeek（DSH）/ WorkBuddy / ChatGPT**：`npm run setup -- --host deepseek|workbuddy|chatgpt` 或在 `/mcp-hub` 复制配置
+- <a id="deepseek-setup"></a>**DeepSeek（DSH）** — `npm run setup -- --host dsh` 或在 `/mcp-hub` 复制配置
+- **WorkBuddy** — `npm run setup -- --host workbuddy`
+- **[ChatGPT ↗](https://developers.openai.com/plugins/deploy/connect-chatgpt)**
 
 <a id="manual-mcp"></a>
 
@@ -396,8 +404,8 @@ OpenTV 内置 **210+ 套一键复刻视频模板**（覆盖短剧、国风漫剧
 {
   "mcpServers": {
     "opentv": {
-      "command": "node",
-      "args": ["--experimental-strip-types", "/absolute/path/to/opentv/mcp/index.ts"]
+      "command": "/absolute/path/to/node",
+      "args": ["/absolute/path/to/.opentv/run-mcp.mjs"]
     }
   }
 }

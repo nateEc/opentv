@@ -1,3 +1,4 @@
+import type { TemplateInput } from '@shared/canvas-groups';
 import { normalizeProjectList, type ProjectListResponse } from '@shared/project-list';
 import type { CreateSessionInput, UpdateAgentSessionPatch } from '@shared/agent-session-utils';
 import type { Locale } from '../i18n/locale';
@@ -26,7 +27,6 @@ import type {
   AssetRef,
   AssetRecoveryStatus,
   CanvasDocument,
-  CanvasEdge,
   CanvasNode,
   ImportedBlockedNode,
   LocalAgentInfo,
@@ -89,7 +89,7 @@ export interface AgentTurnInput {
   explicitSettings?: AgentExplicitSettings;
 }
 
-type AgentTurnRequest = AgentTurnInput & { locale?: Locale; expectedRevision: string; expectedAccountScope?: string };
+type AgentTurnRequest = AgentTurnInput & { locale?: Locale; expectedRevision: string; expectedAccountScope?: string; requestId?: string };
 
 export interface AgentModel {
   id: string;
@@ -739,15 +739,7 @@ export const api = {
     return templates;
   },
 
-  async saveTemplate(input: {
-    name: string;
-    description?: string;
-    category?: WorkflowTemplate['category'];
-    aspectRatio?: AspectRatio;
-    tags?: string[];
-    nodes: CanvasNode[];
-    edges: CanvasEdge[];
-  }): Promise<WorkflowTemplate> {
+  async saveTemplate(input: TemplateInput): Promise<WorkflowTemplate> {
     const data = await request<unknown>('/templates', {
       method: 'POST',
       body: JSON.stringify(input),
@@ -1381,9 +1373,7 @@ export const api = {
   },
 
   async syncMcpHosts(): Promise<McpSyncResponse> {
-    return request<McpSyncResponse>('/mcp/sync', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    });
+    return request<McpSyncResponse>('/mcp/sync', { method: 'POST', body: JSON.stringify({}) });
   },
+  async splitNodeGrid(projectId: string, canvasId: string, nodeId: string, body: { rows: number; cols: number; marginPx?: number; gutterPx?: number; createNodes?: boolean; expectedRevision?: string }): Promise<{ ok: true; canvas: CanvasDocument; canvasRevision?: string; rows: number; cols: number; tileWidth: number; tileHeight: number; assets: AssetItem[]; createdNodes: CanvasNode[] }> { return request(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/split-grid`, { method: 'POST', body: JSON.stringify(body) }); },
 };

@@ -221,6 +221,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `skill_marketplace` | `view_detail` | `core` | `skill_id`（自定义本地导入统一脱敏为 `'custom'`）、`category`、`origin`（`'official' \| 'hosted' \| 'custom'`） | 打开技能详情弹窗 |
 | `skill_marketplace` | `install_skill` | `core` | `skill_id`（官方 ID、`'all'` 或 `'custom'`）、`host`、`scope`（`'single' \| 'all'`） | 安装单个或同步全部技能到本机 Agent 目录 |
 | `skill_marketplace` | `toggle_skill` | `core` | `skill_id`（自定义脱敏为 `'custom'`）、`enabled`（boolean） | 启用或停用技能对 MCP 与 `/` 入口的开放 |
+| `skill_marketplace` | `create_custom_skill` | `core` | `category`、`file_count`（不含命令、名称、描述、正文或本地路径） | 在本地工作室新建自定义 Skill 成功 |
 | `skill_marketplace` | `import_custom_skill` | `core` | `category`、`file_count`（不含本地路径与自定义目录名） | 导入本地自定义 Skill 目录成功 |
 | `skill_marketplace` | `mount_skill` | `core` | `skill_id`（自定义脱敏为 `'custom'`）、`source`（`'marketplace' \| 'home_slash' \| 'agent_slash'`） | 将技能挂载到创作页或画布 Agent 对话框 |
 | `home_composer` | `open_import_menu` / `attach_files` / `attach_folder` / `import_files_to_canvas` / `link_folder` / `import_zip` / `open_mention` / `select_mention` / `open_slash` / `select_slash` / `open_agent_picker` / `select_agent` / `select_model` / `open_settings` / `switch_agent_mode` / `toggle_permission` / `select_aspect_ratio` / `starter_pill` / `launch_prompt` | `core` | `option_value`（归一化 Agent / 快捷指令 / 比例 / 示例 ID）、`model_id`、`draft_id`、`position`、`attachment_count`、`trigger` | 首页导演台全部输入工具、附件/导入、`@` 引用、`/` 指令、切智能体/模型、参数设置、示例词条与提交 |
@@ -240,7 +241,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `remake` | `analyze_reference` / `draft_script` / `build_workflow` | `core` | `option_value`、`aspect_ratio`、`shot_count` | 短剧改编的分析、写剧本、创建工作流。旧版 `create_session`、`generate_cast`、`start_job` 已退出注册表 |
 | `storyboard` | `stitch_all` | `core` | `work_id` | 故事板一键合成成片 |
 | `interactive` | `create_story` / `import_canvas` / `switch_mode` / `play_story` / `swap_media` / `generate_media` / `canvas_sync` / `run_simulation` / `export_story` / `share_story` | `core` / `navigation` | `work_id`、`template_id`、`option_value`、`trigger` | 互动影游大厅与工作台建树、画布导入、模式切换、立即试玩、换片、节点 AI 生图/生视频、主画布精修同步、全路径模拟、离线导出与云端公开分享 |
-| `workspace_chrome` / `overlay` | `switch_view_mode` / `open_modal` | `navigation` / `core` | `view_mode`、`nav_target`、`modal_kind`、`work_id` | 切换无限画布 / 故事板视图与打开 3D 导演/剪辑工作台 |
+| `workspace_chrome` / `overlay` | `switch_view_mode` / `open_modal` | `navigation` / `core` | `view_mode`、`nav_target`、`modal_kind`、`work_id` | 切换无限画布 / 故事板视图与打开 3D 导演/剪辑工作台/AI 扩图 |
 | `agent_panel` | `open_session_drawer` / `create_session` / `compact_session` / `export_session_md` / `toggle_dock` / `starter_prompt` / `open_attach_menu` / `open_mention` / `open_slash` / `open_agent_picker` / `select_agent` / `select_model` / `open_settings` / `switch_agent_mode` / `toggle_permission` / `switch_followup_mode` / `send_message` / `stop_turn` | `core` / `navigation` / `utility` | `option_value`（归一化 Agent / 模式 / 策略 / 停靠态）、`model_id`、`position`、`trigger`（`button \| enter`）、`work_id`、`chat_id` | 右侧导演助手顶栏、空态示例卡、输入工具栏、切模型/策略与发送/中止 |
 | `agent_card` | `confirm_choice` / `approve_tool` / `reject_tool` | `core` | `work_id`、`chat_id`、`turn_id` | 选择卡确认与危险操作审批通过/拒绝 |
 | `agent_error` / `billing_toast` / `session_expired_bar` / `model_picker` | `signin_cta` / `agent_topup` / `agent_upgrade` / `toast_billing_topup` / `toast_billing_upgrade` / `dismiss` / `model_picker_upgrade` | `core` | `hook_id`、`entry_id`、出站参数、`work_id` | 各类报错卡、计费 Toast、会话过期条与模型选择器升级转化 |
@@ -430,7 +431,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
 `renderer_long_frame` 适用于 Web 与桌面渲染进程。以下四个 `desktop_*` 事件由稳定版主进程复用原生更新的 `OpenTvTracker`、授权和环境检查，都带 `platform`、`arch` 和 `surface=desktop`。开发版、候选版和自动化测试不发送这四个事件。无项目内容、路径、PID、堆快照或新增持久标识。
 
 - `renderer_long_frame` 在使用统计开启后观察 ≥50 ms 的长动画帧，批次内取最长一帧。字段为 `kind=loaf`、`duration_ms`、`blocking_ms`（毫秒取整，上限 60000）、`bundle`（耗时最长的脚本，限 index、CanvasPage、canvas-core、vendor-react、vendor-xyflow、vendor-three-core、vendor-ui、other）。不记录脚本 URL、哈希、函数名或代码。无 LoAF 时回退为 `kind=longtask`，只附耗时。与 SDK 自动汇总的 page_performance 分开分析，不相加。
-- 正式桌面渠道的 `desktop_stall` 按 `process_role=main|sidecar|renderer` 限频，`stall_reason` 为主进程与 sidecar 的 `event_loop_stall` 或渲染器的 `unresponsive`，`duration_ms` 上限 60000。主进程和 sidecar 每 30 秒检查一次事件循环延迟峰值（>2000 ms），渲染器取无响应对话框的 10000 ms 下限。系统唤醒后 30 秒内忽略。新授权不回传跨越授权时刻的采样窗口。本地 watchdog 记录的 ts 为采样窗口起点，仅用于本机 IPC 授权检查，不附加到上报事件。基础诊断在此基础上再应用下文的每日限额，向 Sentry 发送非致命异常，按 `fingerprint=[process_role, stall_reason]` 分组，不覆盖崩溃标记。使用统计独立发送同一角色和原因，无需 Sentry 收到事件。
+- 正式桌面渠道的 `desktop_stall` 按 `process_role=main|sidecar|renderer` 限频，`stall_reason` 为主进程与 sidecar 的 `event_loop_stall` 或渲染器的 `unresponsive`，`duration_ms` 上限 60000。主进程和 sidecar 每 30 秒检查一次事件循环延迟峰值（>2000 ms），渲染器取无响应对话框的 10000 ms 下限。系统唤醒后 30 秒内忽略。新授权不回传跨越授权时刻的采样窗口。本地 watchdog 记录的 ts 为采样窗口起点，仅用于本机 IPC 授权检查，不附加到上报事件。主进程和 sidecar 的 `event_loop_stall` 只保留本地日志和已授权的使用统计。渲染器 `unresponsive` 仍可按下文的普通错误限额发送至 Sentry，按 `fingerprint=[process_role, stall_reason]` 分组，不覆盖崩溃标记。
 - 正式桌面渠道的 `desktop_sidecar_health` 用 `state=down|recovered` 表示首次就绪后的服务中断和恢复，连续重试不重复计算。滚动五分钟内最多记录五次中断及其恢复，`outages_5m` 为中断发生时的窗口计数，恢复事件沿用同一计数和采样决定，`flapping` 在三次及以上为 true。撤销使用统计清空计数。
 - `desktop_startup` 每个进程最多一次。以 Node 单调时钟原点为零，记录 `process_entry_ms`、`electron_ready_ms`、`sidecar_spawn_ms`、`sidecar_ready_ms`、`window_shown_ms`、`home_interactive_ms`，单位为毫秒。窗口创建即显示，服务与窗口的先后顺序可变。首页或画布挂载并经过两帧、元素可见时记录最后一项，作为可交互近似值。首个窗口加载后 30 秒内未观察到这两类页面时不计入。启动前已有 Chromium Preferences 时 `startup_type=warm`，否则为 `cold`，仅区分已有和新建配置，无法判断 OS 页缓存。
 - `desktop_memory_sample` 在主进程启动时以 5% 的概率抽样一次，整个进程沿用同一结果。未命中时不启动定时器、不加载采样模块。命中的进程在采样器初始化 30 秒后首次尝试。每次尝试结束后至少等待 60 秒，每个主进程每分钟最多上报一条。记录 `uptime_ms` 和以字节计的 `main_rss_bytes`、`renderer_rss_bytes`、`gpu_rss_bytes`、`utility_rss_bytes`、`sidecar_rss_bytes`。同类 Chromium 进程按工作集求和，缺失的项省略。遥测关闭或授权撤回后立即停采停报。主进程在加载模块前后和子进程 RSS 返回后复核授权，丢弃等待期间失去授权的样本。恢复授权后沿用原抽样结果，不补发。
@@ -503,6 +504,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
 
 - `README.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en`
 - `README.zh-CN.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_zh`
+- `README.zh-TW.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_zh_tw`
 - `README.ja.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ja`
 - `README.ko.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ko`
 - `README.id.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_id`
@@ -510,6 +512,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
 - `README.tr.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_tr`
 - `README.es.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_es`
 - `README.de.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_de`
+- `README.pt-BR.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_pt_br`
 - `install.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=install_md`
 
 ---
@@ -551,9 +554,13 @@ OPENTV_TRACERT_ENV=test npm run dev
 主进程在取得单实例锁后、创建窗口前启动 Crashpad。主进程、渲染器和 GPU 可生成本地转储，独立 Node sidecar 通过父子 IPC 发送异常摘要或退出状态。无法根据退出状态推断 sidecar 生成了原生转储。
 
 - 仅构建时读取公开的 `OPENTV_SENTRY_DSN`。无有效 HTTPS DSN、未打包、Test API、CI、自动化测试、环境强制禁用、损坏的配置、用户关闭基础诊断时均不发送。主进程与 Tracert 共用环境门禁，单独检查基础诊断授权。关闭时取消发送，清除该渠道的重试队列和匿名会话标识。
-- Sentry Envelope 使用 `opendesign-tv-desktop@版本号`，按 stable、candidate-test、candidate-prod 区分。异常仅含进程角色、固定原因、异常类型、已知构建文件名与行列、Debug ID、系统名称与数字版本、壳版本、架构、已就绪的活动 GPU 厂商和型号数字编号及数字驱动版本、诊断编号和最近 50 条结构化异常摘要。不附加用户身份、主机名、设备名称或内核自定义后缀。每次启动产生随机诊断编号。Release Health 使用随机安装标识和会话 UUID，系统关机或注销时同步保存结束时间，下次启动确认上次正常退出、崩溃或异常中断。仅有结束时间时上报会话时长（秒），避免把停机时间计入时长。每个渠道每分钟最多尝试发送 20 次，重启不会重置计数，离线保留最多 20 条、最多 7 天，队列满时优先淘汰普通错误，再淘汰整页错误，最后才淘汰最旧的会话或崩溃。它们独立于 Tracert 事件。
-- 每台设备的独立安装配置按渠道和 UTC 日去重。版本变更或换日时重新计算指纹与发送次数，保留累计抑制数。普通非致命错误取前 12 个不同指纹，含重放最多尝试 24 次。整页错误 `route_boundary` 独享 3 个指纹和 6 次尝试。指纹只取角色、原因、白名单异常类型和验证后栈位置的摘要。下一条获准入队的非致命事件以 `extra.suppressed_since_last_event` 携带累计抑制数。撤回授权清除记录。
-- 每次发送优先按入队顺序处理崩溃与会话，再处理整页和其他非致命错误。非致命事件遇 429 不重放该条，遇暂时失败保留该条，两者均暂停本轮其余非致命发送，进程内至少间隔一分钟再试。明确的任务取消、渲染器 API 401/402 和离线时参数有效的公共 CMS 请求网络失败仅留本地。普通 AbortError、本机服务失败和参数错误保留上报。以上规则不减少本地诊断、会话错误计数、致命事件及原生转储。
+- Sentry Envelope 使用 `opendesign-tv-desktop@版本号`，按 stable、candidate-test、candidate-prod 区分。异常仅含进程角色、固定原因、异常类型、已知构建文件名与行列、Debug ID、系统名称与数字版本、壳版本、架构、已就绪的活动 GPU 厂商和型号数字编号及数字驱动版本、诊断编号和最近 50 条结构化异常摘要。不附加用户身份、主机名、设备名称或内核自定义后缀。每次启动产生随机诊断编号。Release Health 使用随机安装标识和会话 UUID，系统关机或注销时同步保存结束时间，下次启动确认上次正常退出、崩溃或异常中断。仅有结束时间时上报会话时长（秒），避免把停机时间计入时长。每个渠道每分钟最多尝试发送 20 次，重启不会重置计数，离线保留最多 20 条、最多 7 天，队列满时依次淘汰普通错误和整页错误，再整对淘汰最旧的已结束会话（开始与结束记录一起），没有完整会话时才淘汰最旧的单条会话记录。只有队列全部为致命异常且有新致命异常入队时，才会淘汰最旧的致命异常。它们独立于 Tracert 事件。
+- 桌面异常事件和已启用上传的原生转储带有 `product_domain=opentv`、`app=desktop`、`shell_version` 和 `release_channel` 标签。离线队列重放时补齐产品和应用标签，保留原版本。过滤 `event_loop_stall` 和没有有效代码位置的 `window_error`，包括旧队列中的这两类事件。本机日志、Tracert 和 Release Health 会话计数不变。
+- 每台设备的独立安装配置按渠道和 UTC 日去重。普通非致命错误取前 12 个不同指纹，含重放最多尝试 24 次。整页错误 `route_boundary` 独享 3 个指纹和 6 次尝试。这两类在版本变更时重新计数。
+- 致命异常独享每天 3 个不同指纹，含重放最多尝试 6 次，重启和升级均不重置。与整页错误采用相同额度，给首次崩溃和另外两种故障留样本，同时为暂时失败留出重试空间，避免启动循环持续消耗额度。以上限额只适用于异常事件，不限制会话或原生转储。
+- 只有缺少 `error-limit.json` 时才按首次运行处理。文件不可读或内容无效时，三类异常当日均停发，尽量写回当日停发标记，下一 UTC 日恢复。旧格式缺少致命异常分组时保留已有普通和整页错误额度。异常入队前、每次发送（含重放）前都须成功写入相应计数，写入失败不发该异常，已入队的致命异常留待下次重试。队列写入失败时回滚本次指纹并恢复累计抑制数。重复致命异常会触发已有队列重试，不新增样本。本机日志、Tracert 和会话统计不受影响。
+- 指纹只取角色、原因、白名单异常类型和验证后栈位置的摘要。下一条获准入队的异常事件以 `extra.suppressed_since_last_event` 携带累计抑制数。换日和升级保留累计抑制数，撤回授权清除记录。
+- 每次发送优先按入队顺序处理崩溃与会话，发送失败过的致命异常排到会话之后，避免断网期间耗尽当日尝试次数，再处理整页和其他非致命错误。非致命事件遇 429 不重放该条，遇暂时失败保留该条，两者均暂停本轮其余非致命发送，进程内至少间隔一分钟再试。明确的任务取消、渲染器 API 401/402 和离线时参数有效的公共 CMS 请求网络失败仅留本地。普通 AbortError、本机服务失败和参数错误保留上报。以上非致命错误规则不减少本地诊断、会话错误计数、致命事件及原生转储。
 - 仅配置 DSN 时，Crashpad 保持本地模式。原始内存可能包含项目、账号和密钥。启用原生上传前须完成隐私审批、用户告知和 Sentry 服务端内存清除与符号化保留设置，启用 Electron Symbol Server。只有单独设置构建变量 `OPENTV_SENTRY_NATIVE_REPORTS=1`，并在启动时读取到本机 `config.json` 顶层单独授权 `nativeCrashReportsEnabled: true` 及明确保存的 `settings.telemetryEnabled: true`、`settings.diagnosticsEnabled: true` 才会直传。普通设置和旧版授权均不能开启原始内存上传。关闭任一开关时清除原始内存授权，本次运行不再开启原生上传。
 - 桌面候选构建使用隐藏的 Web source map 和外置的壳与服务端 source map。构建后移出打包目录，按平台归档为 `desktop-symbols-*`，保留 14 天。正式版和测试版组装期间，只有发布标签通过 main 祖先校验且候选包的标签与提交均匹配、非演练且配置了 DSN、`SENTRY_ORG`、`SENTRY_PROJECT` 及机密 `SENTRY_AUTH_TOKEN` 时才使用经过 SHA-256 校验的固定版本 Sentry CLI 上传。符号归档不得加入发布资产。
 
