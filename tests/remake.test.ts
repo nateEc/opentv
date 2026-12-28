@@ -15,6 +15,7 @@ import { parse } from 'yaml';
 import { REPO_ROOT } from '../server/paths.ts';
 import { detectRemakeShots, resolveMediaBinaries, videoEncoderArgs } from '../server/media/ffmpeg.ts';
 import { writePortrait } from '../server/media/image-integrity.ts';
+import { inLibrary } from '../server/projects/library-scope.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
 import { ProjectStore, writeJsonAtomic } from '../server/projects/store.ts';
 import { pickClosestDuration } from '../shared/model-capabilities.ts';
@@ -193,6 +194,74 @@ for (const size of [256, 512, 1024]) {
     const decoded = PNG.sync.read(Buffer.from(await photo.arrayBuffer()));
     assert.deepEqual([decoded.width, decoded.height], [size, size]);
     assert.ok(decoded.data.equals(pixels.data));
+  });
+}
+
+function mockRename(t: TestContext, rename: (from: string, to: string) => Promise<void>) {
+  const attempt = t.mock.method(files, 'rename', rename);
+  syncBuiltinESMExports();
+  t.after(() => {
+    attempt.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return attempt;
+}
+
+for (const format of ['png', 'jpeg', 'webp']) {
+  for (const code of ['EBUSY', 'EPERM']) {
+    test(`cast registers and serves a ${format} portrait after Windows ${code}`, async t => {
+      const f = await fixture(t);
+      const file = path.join(f.root, 'source.' + format);
+      await exec(ffmpeg, ['-i', path.join(dir, 'ref.png'), '-frames:v', '1', file]);
+      const source = await readFile(file);
+      f.provider.generateImage = async () => media(source, 'image/' + format);
+      const rename = files.rename;
+      const attempts: string[] = [];
+      let restorePlatform: () => void;
+      mockRename(t, async (from, to) => {
+        if (path.basename(path.dirname(from)).startsWith('.opentv-portrait-')) {
+          attempts.push(from);
+          if (attempts.length === 1) {
+            const platform = t.mock.property(process, 'platform', 'win32');
+            restorePlatform = () => platform.mock.restore();
+            throw Object.assign(new Error(code), { code });
+          }
+          restorePlatform();
+        }
+        await rename(from, to);
+      });
+      const cast = await f.request('cast/generate', { description: 'A pilot', name: 'Pilot' }, 201);
+      assert.equal(attempts.length, 2);
+      assert.equal(attempts[1], attempts[0]);
+      const library = await f.request('library?kind=character&q=pilot');
+      assert.ok(library.items.some((item: { id: string }) => item.id === cast.item.id));
+      const photo = await f.app.request(cast.item.imageUrl);
+      assert.equal(photo.status, 200);
+      const decoded = PNG.sync.read(Buffer.from(await photo.arrayBuffer()));
+      assert.deepEqual([decoded.width, decoded.height], [128, 96]);
+    });
+  }
+}
+
+for (const switched of [false, true]) {
+  test('portrait publication stops on ' + (switched ? 'a library change' : 'a permanent rename error'), async t => {
+    const { root, store } = await fixture(t);
+    const output = path.join(root, 'portrait.png');
+    await files.writeFile(output, 'previous');
+    const failure = Object.assign(new Error('missing'), { code: 'ENOENT' });
+    const stale = new Error('library changed');
+    t.mock.property(process, 'platform', 'win32');
+    const attempt = mockRename(t, async () => { throw failure; });
+    attempt.mock.mockImplementationOnce(async () => {
+      if (switched) t.mock.method(store.library, 'assertCurrent', () => { throw stale; });
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    });
+    await assert.rejects(inLibrary(store.library, () => writePortrait('unused', output, undefined, async (_, staged) => {
+      await files.writeFile(staged, image);
+      return { stderr: '' };
+    })), error => error === (switched ? stale : failure));
+    assert.equal(attempt.mock.callCount(), switched ? 1 : 2);
+    assert.equal(await readFile(output, 'utf8'), 'previous');
   });
 }
 

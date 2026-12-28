@@ -4,7 +4,9 @@ import path from 'node:path';
 import { Writable } from 'node:stream';
 import { createInflate } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
-import { createWriteStream, mkdtemp, rename, rm } from '../projects/project-files.ts';
+import { assertActiveLibrary } from '../projects/library-scope.ts';
+import { createWriteStream, mkdtemp, rm } from '../projects/project-files.ts';
+import { renameWithRetry } from '../rename-with-retry.ts';
 import { withTempDirectory } from '../temp-directory.ts';
 
 export const MEDIA_WINDOW_BYTES = 64 * 1024;
@@ -243,7 +245,7 @@ export async function writePortrait(
     const staged = path.join(dir, 'frame' + path.extname(output));
     const { stderr } = await withPortraitSource(input, demuxer, file => convert(file, staged));
     if (/\[(?:error|fatal|panic)\]/i.test(stderr)) throw new Error('Incomplete or corrupt image data');
-    await rename(staged, output);
+    await renameWithRetry(staged, output, { assertLocked: assertActiveLibrary });
   } finally {
     // Cleanup must neither undo a published portrait nor mask a decoder failure.
     await rm(dir, { recursive: true, force: true }).catch((error: NodeJS.ErrnoException) => {
