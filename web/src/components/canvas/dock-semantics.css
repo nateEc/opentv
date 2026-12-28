@@ -15,32 +15,6 @@
   pointer-events: none;
 }
 
-/* At 114px both action rows fit with a 34px row shared by references and prompt. */
-@container style(--otv-dock-compact: 1) {
-  .otv-param-dock.otv-visual-dock {
-    padding-block: var(--od-space-2);
-    gap: var(--od-space-2);
-  }
-
-  .otv-visual-dock .otv-dock-composer-box {
-    flex-direction: row;
-  }
-
-  .otv-visual-dock .otv-dock-top-strip {
-    max-width: 50%;
-    overflow-x: auto;
-  }
-
-  .otv-visual-dock .otv-dock-prompt-area {
-    flex-direction: row;
-    min-width: 0;
-  }
-
-  .otv-visual-dock .otv-dock-prompt-shell {
-    min-width: 0;
-  }
-}
-
 /* ==================== Node Empty States (LibTV-Inspired) ==================== */
 .otv-media-empty.otv-media-empty-rich {
   max-height: none;

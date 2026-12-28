@@ -589,9 +589,8 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     const deltaY = 200 - (top - stage.top);
     await page.mouse.move(stage.left + 12, startY);
     await page.mouse.down({ button: 'middle' });
-    // Pausing longer than the correction delay must not reset an unfinished pan.
     await page.mouse.move(stage.left + 12, startY + deltaY - 38, { steps: 6 });
-    await new Promise(resolve => setTimeout(resolve, 300));
+    await new Promise(resolve => setTimeout(resolve, 300)); // A pause must not reset an unfinished pan.
     await page.mouse.move(stage.left + 12, startY + deltaY, { steps: 2 });
     await page.mouse.up({ button: 'middle' });
     await page.waitForSelector('.otv-param-dock-wrap[data-placement="top"]', { timeout: 5000 });
@@ -615,6 +614,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     await page.mouse.down({ button: 'middle' });
     await page.mouse.move(stage.left + 12, startY - 38, { steps: 4 });
     await page.mouse.up({ button: 'middle' });
+    await page.locator('.react-flow__node.selected').click({ offset: { x: 50, y: 22 } }); // opens the folded dock
     await page.waitForFunction(() => {
       const dock = document.querySelector('.otv-param-dock')!.getBoundingClientRect();
       const card = document.querySelector('.react-flow__node.selected')!.getBoundingClientRect();

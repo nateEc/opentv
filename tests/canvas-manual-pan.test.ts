@@ -49,13 +49,15 @@ async function openCanvas(
     const dock = document.querySelector('.otv-param-dock')?.getBoundingClientRect();
     return card && dock && dock.height >= 200 && dock.top >= card.bottom;
   });
-  const expectOverlays = async (hidden: boolean) => {
-    await page.waitForFunction(hide => ['.otv-param-dock-wrap', '.otv-node-actions'].every(selector => {
+  // Both hide while something moves. After that the dock alone may stay folded.
+  const expectOverlays = async (hidden: boolean, folded = false) => {
+    await page.waitForFunction((hide, fold) => ['.otv-param-dock-wrap', '.otv-node-actions'].every(selector => {
       const el = document.querySelector(selector);
       if (!el) return false;
       const style = getComputedStyle(el);
-      return style.opacity === (hide ? '0' : '1') && (style.pointerEvents === 'none') === hide;
-    }), { timeout: 2500 }, hidden);
+      return style.opacity === (hide ? '0' : '1') && (style.pointerEvents === 'none') === hide &&
+        (hide || (style.visibility === 'hidden') === (fold && selector === '.otv-param-dock-wrap'));
+    }), { timeout: 2500 }, hidden, folded);
   };
   const viewport = () => page.$eval('.react-flow__viewport', el => (el as HTMLElement).style.transform);
   const controls = () => page.evaluate(() => {
@@ -72,126 +74,129 @@ async function openCanvas(
   return { browser, page, viewport, controls, expectOverlays };
 }
 
-test('manual panning keeps the viewport and restores usable controls on a narrow canvas', async t => {
-  const context = await openCanvas(t, 900, 640, 'image', '9:16');
-  if (!context) return;
-  const { browser, page, viewport, controls, expectOverlays } = context;
+type Canvas = Exclude<Awaited<ReturnType<typeof openCanvas>>, void>;
+const pause = () => new Promise(resolve => setTimeout(resolve, 400)); // longer than the delay before the dock makes room
+
+// The first fit can still be running when the dock is already there.
+async function settle({ viewport }: Canvas) {
+  for (let last = ''; last !== (last = await viewport());) await pause();
+}
+
+// Pans with the middle button until the card is centered and starts `top` pixels below the edge of the stage.
+async function panCardTo(context: Canvas, top: number, folded = true) {
+  const { page, viewport, expectOverlays } = context;
+  await settle(context);
   const stage = await page.$eval('.otv-flow-wrap', el => el.getBoundingClientRect().toJSON());
   const card = await page.$eval('.react-flow__node.selected', el => el.getBoundingClientRect().toJSON());
-  const x = stage.left + 10;
-  const y = stage.top + 48;
-  const dx = stage.left + stage.width / 2 - card.left - card.width / 2;
-  const dy = stage.bottom - 152 - card.bottom;
-  const initial = await viewport();
+  const [x, y] = [stage.left + 6, stage.top + 48];
   await page.mouse.move(x, y);
   await page.mouse.down({ button: 'middle' });
-  await page.mouse.move(x + dx, y + dy, { steps: 8 });
+  await page.mouse.move(x + stage.left + stage.width / 2 - card.left - card.width / 2, y + stage.top + top - card.top, { steps: 8 });
   await expectOverlays(true);
-  await page.mouse.up({ button: 'middle' });
-  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   const panned = await viewport();
-  assert.notEqual(panned, initial);
-  // Wait past the delayed dock correction and React Flow's fit animation.
-  await new Promise(resolve => setTimeout(resolve, 400));
+  await page.mouse.up({ button: 'middle' });
+  await expectOverlays(false, folded);
+  await pause();
   assert.equal(await viewport(), panned);
-  assert.ok(await controls());
-  await expectOverlays(false);
+}
 
-  // Start a node drag and interrupt it without a pointer release.
+// Clicking the card brings the dock back, and only then may the canvas move.
+async function openDock({ page, controls, expectOverlays }: Canvas) {
+  await page.locator('.react-flow__node.selected').click({ offset: { x: 50, y: 22 } });
+  await expectOverlays(false);
+  await pause();
+  assert.ok(await controls());
+}
+
+for (const [width, height, top] of [[910, 610, 210], [960, 620, 230]] as const) {
+  for (const type of ['image', 'video', 'audio', 'text', 'script'] as const) {
+    test(`a panned ${type} keeps its place and its actions at ${width} × ${height}`, async t => {
+      const context = await openCanvas(t, width, height, type, type === 'image' || type === 'video' ? '16:9' : undefined);
+      if (!context) return;
+      const { page } = context;
+      await panCardTo(context, top);
+      await openDock(context);
+      await panCardTo(context, top);
+      await page.click('.otv-node-actions button:is([aria-label="Duplicate"], [aria-label="复制节点"])');
+      await page.waitForFunction(() => document.querySelectorAll('.react-flow__node').length === 2);
+    });
+  }
+}
+
+for (const [width, height] of [[710, 460], [740, 480], [800, 500], [980, 640]] as const) {
+  test(`a panned audio player still plays at ${width} × ${height}`, async t => {
+    const context = await openCanvas(t, width, height, 'audio', undefined, true);
+    if (!context) return;
+    const { page, viewport } = context;
+    await panCardTo(context, height * 0.4);
+    const panned = await viewport();
+    await page.click('.otv-audio-play-btn');
+    await page.waitForFunction(() => {
+      const audio = document.querySelector('.otv-audio-player audio');
+      return audio instanceof HTMLAudioElement && !audio.paused && audio.currentTime > 0.1;
+    });
+    assert.equal(await viewport(), panned);
+  });
+}
+
+test('scrolling folds the dock, but not while somebody types in it', async t => {
+  const context = await openCanvas(t, 910, 610, 'image', '16:9');
+  if (!context) return;
+  const { page, viewport, expectOverlays } = context;
+  await panCardTo(context, 210);
+  await openDock(context);
+  await settle(context);
+  const stage = await page.$eval('.otv-flow-wrap', el => el.getBoundingClientRect().toJSON());
+  const scroll = async () => {
+    await page.mouse.move(stage.left + 10, stage.top + 48);
+    const top = await page.$eval('.react-flow__node.selected', el => el.getBoundingClientRect().top);
+    await page.mouse.wheel({ deltaX: 0.5, deltaY: top - stage.top - 210 });
+  };
+  await page.click('.otv-dock-prompt-input');
+  await scroll();
+  await pause();
+  await expectOverlays(false);
+  await page.keyboard.type('!');
+  await page.waitForFunction(() => document.querySelector<HTMLElement>('.otv-dock-prompt-input')?.dataset.promptValue?.includes('!'));
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await scroll();
+  await expectOverlays(false, true);
+  const moved = await viewport();
+  await pause();
+  assert.equal(await viewport(), moved);
+  await openDock(context);
+});
+
+test('a card dropped near the edge stays there, and losing the pointer restores its actions', async t => {
+  const context = await openCanvas(t, 800, 600, 'image', '16:9');
+  if (!context) return;
+  const { browser, page, viewport, expectOverlays } = context;
+  await settle(context);
+  const stage = await page.$eval('.otv-flow-wrap', el => el.getBoundingClientRect().toJSON());
+  const card = await page.$eval('.react-flow__node.selected', el => el.getBoundingClientRect().toJSON());
+  const initial = await viewport();
+  await page.mouse.move(card.left + 40, card.top + 18);
+  await page.mouse.down();
+  await page.mouse.move(stage.left + (stage.width - card.width) / 2 + 40, stage.bottom - 224, { steps: 12 });
+  await expectOverlays(true);
+  await page.mouse.up();
+  await expectOverlays(false, true);
+  await pause();
+  assert.equal(await viewport(), initial);
+  await openDock(context);
+
+  // Start another drag and interrupt it without a pointer release.
   const point = await page.$eval('.react-flow__node.selected', el => {
     const rect = el.getBoundingClientRect();
     return { x: rect.left + 40, y: rect.top + 18 };
   });
   await page.mouse.move(point.x, point.y);
   await page.mouse.down();
-  await page.mouse.move(point.x + 30, point.y - 35, { steps: 4 });
+  await page.mouse.move(point.x + 30, point.y - 15, { steps: 4 });
   await expectOverlays(true);
   const other = await browser.newPage();
   await other.bringToFront();
   await page.bringToFront();
-  await expectOverlays(false);
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.otv-node-actions')!).opacity === '1');
   await page.mouse.up();
 });
-
-for (const [type, width, height] of [['image', 800, 600], ['video', 760, 540]] as const) {
-  test(`dropped ${type} stays reachable at ${width} × ${height}`, async t => {
-    const context = await openCanvas(t, width, height, type, '16:9');
-    if (!context) return;
-    const { page, viewport, controls, expectOverlays } = context;
-    const stage = await page.$eval('.otv-flow-wrap', el => el.getBoundingClientRect().toJSON());
-    const card = await page.$eval('.react-flow__node.selected', el => el.getBoundingClientRect().toJSON());
-    const initial = await viewport();
-    await page.mouse.move(card.left + 40, card.top + 18);
-    await page.mouse.down();
-    await page.mouse.move(stage.left + (stage.width - card.width) / 2 + 40, stage.bottom - 224, { steps: 12 });
-    await expectOverlays(true);
-    await page.mouse.up();
-    await expectOverlays(false);
-    await new Promise(resolve => setTimeout(resolve, 400));
-    const reachable = await page.$eval('.react-flow__node.selected', (el, startTop) => {
-      const box = el.getBoundingClientRect();
-      if (box.top < startTop + 100) return false;
-      for (let y = box.top + 24; y <= box.bottom - 24; y += 8) {
-        if ([-16, 0, 16].every(dy => [-16, 0, 16].every(dx =>
-          el.contains(document.elementFromPoint(box.left + 40 + dx, y + dy))))) return true;
-      }
-      return false;
-    }, card.top);
-    assert.equal(await viewport(), initial);
-    assert.ok(await controls());
-    assert.ok(reachable, 'the restored dock must leave a grab area on the card');
-  });
-}
-
-for (const [type, width, height, player] of [
-  ['audio', 980, 640, true], ['audio', 980, 640, false], ['text', 980, 640, false],
-  ['script', 980, 640, false], ['image', 620, 440, false], ['video', 640, 460, false],
-] as const) {
-  test(`pan leaves the ${type}${player ? ' player' : ''} reachable at ${width} × ${height}`, async t => {
-    const tiny = type === 'image' || type === 'video';
-    const context = await openCanvas(t, width, height, type, tiny ? '16:9' : undefined, player);
-    if (!context) return;
-    const { page, viewport, controls, expectOverlays } = context;
-    await expectOverlays(false);
-    await new Promise(resolve => setTimeout(resolve, 400));
-    const stage = await page.$eval('.otv-flow-wrap', el => el.getBoundingClientRect().toJSON());
-    const card = await page.$eval('.react-flow__node.selected', el => el.getBoundingClientRect().toJSON());
-    const edge = await page.$eval('.otv-canvas-bottom-bar', el => el.getBoundingClientRect().top - 12);
-    const initial = await viewport();
-    const dx = stage.left + stage.width / 2 - card.left - card.width / 2;
-    // Center zoomed-out cards between the two dock positions. On the larger
-    // canvas pan into the lower dock, just short of the normal flip threshold.
-    const dy = (tiny ? (stage.top + edge + 8 - card.height) / 2 : stage.top + 266) - card.top;
-    const x = stage.left + 6;
-    const y = stage.top + 48;
-    await page.mouse.move(x, y);
-    await page.mouse.down({ button: 'middle' });
-    await page.mouse.move(x + dx, y + dy, { steps: 8 });
-    await expectOverlays(true);
-    const panned = await viewport();
-    await page.mouse.up({ button: 'middle' });
-    await expectOverlays(false);
-    await new Promise(resolve => setTimeout(resolve, 400));
-    assert.notEqual(panned, initial);
-    assert.equal(await viewport(), panned);
-    assert.ok(await controls());
-    if (player) {
-      await page.click('.otv-audio-play-btn');
-      await page.waitForFunction(() => {
-        const audio = document.querySelector('.otv-audio-player audio');
-        return audio instanceof HTMLAudioElement && !audio.paused && audio.currentTime > 0.1;
-      });
-      return;
-    }
-    const reachable = await page.$eval('.react-flow__node.selected', el => {
-      const box = el.getBoundingClientRect();
-      const x = box.left + box.width / 2;
-      for (let y = box.top + 16; y <= box.bottom - 16; y += 2) {
-        if ([-14, 0, 14].every(dy => [-14, 0, 14].every(dx =>
-          el.contains(document.elementFromPoint(x + dx, y + dy))))) return true;
-      }
-      return false;
-    });
-    assert.ok(reachable, 'the dock must leave a grab area on the card');
-  });
-}

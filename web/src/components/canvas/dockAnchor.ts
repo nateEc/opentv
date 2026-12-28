@@ -36,7 +36,6 @@ export interface DockAnchorInput {
   stageW: number;
   stageH: number;
   barTop: number;
-  allowCardOverlap?: boolean;
 }
 
 const DEFAULT_ANCHOR: DockAnchor = { style: undefined, placement: 'bottom', popoverDirection: 'up' };
@@ -114,22 +113,7 @@ export function computeDockAnchor(input: DockAnchorInput): DockAnchor {
       };
     }
   }
-  // If the lower dock would hide the grab area, use whichever edge leaves
-  // more of the card exposed. Include the centered 32px audio play button.
-  const grabHeight = type === 'audio' ? Math.max(44, (input.height / 2 + 16) * viewport.zoom) : 44;
-  const topInset = 8;
-  const protectCard = input.allowCardOverlap && roomBelow < compactHeight &&
-    bottomSafeEdge - compactHeight < nodeTopY + grabHeight;
-  const useTop = protectCard && nodeBottomY - topInset > bottomSafeEdge - nodeTopY;
-  const available = useTop ? nodeBottomY - topInset : bottomSafeEdge - nodeTopY;
-  const dockHeight = protectCard
-    ? Math.min(compactHeight, Math.max(visualDock ? 114 : 176, Math.floor(available - grabHeight)))
-    : compactHeight;
-  const preferredTop = belowTop + Math.min(6, Math.max(0, roomBelow - estimatedDockH));
-  const clampedTop = useTop ? topInset : input.allowCardOverlap
-    ? Math.min(preferredTop, Math.max(16, bottomSafeEdge - dockHeight))
-    : preferredTop;
-  const maxHeight = Math.max(0, bottomSafeEdge - clampedTop);
+  const clampedTop = belowTop + Math.min(6, Math.max(0, roomBelow - estimatedDockH));
   const spaceAboveDock = clampedTop - 12;
   const spaceBelowDock = stageH - (clampedTop + estimatedDockH) - 16;
   const popoverDirection: 'up' | 'down' =
@@ -137,18 +121,17 @@ export function computeDockAnchor(input: DockAnchorInput): DockAnchor {
   const availablePopoverSpace = popoverDirection === 'up' ? spaceAboveDock : spaceBelowDock;
   const popoverMaxHeight = Math.max(148, Math.min(280, Math.floor(availablePopoverSpace - 14)));
   return {
-    placement: useTop ? 'top' : 'bottom',
+    placement: 'bottom',
     panUp,
     fitBottom: roomBelow + panUp < estimatedDockH ? fitBottom : undefined,
-    needsRoom: !input.allowCardOverlap && roomBelow < compactHeight && (panUp > 0 || viewport.zoom > 0.08),
+    needsRoom: roomBelow < compactHeight && (panUp > 0 || viewport.zoom > 0.08),
     popoverDirection,
     style: {
       left: `${Math.round(clampedLeft)}px`,
       top: `${Math.round(clampedTop)}px`,
       bottom: 'auto',
       transform: 'translateX(-50%)',
-      '--otv-dock-compact': protectCard && visualDock && dockHeight < 176 ? '1' : undefined,
-      '--otv-dock-max-h': `${useTop ? Math.min(dockHeight, maxHeight) : maxHeight}px`,
+      '--otv-dock-max-h': `${Math.max(0, bottomSafeEdge - clampedTop)}px`,
       '--otv-dock-popover-max-h': `${popoverMaxHeight}px`,
     } as CSSProperties,
   };
