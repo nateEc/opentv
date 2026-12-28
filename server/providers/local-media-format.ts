@@ -1,3 +1,7 @@
+import { resolveMediaBinaries } from '../media/ffmpeg.ts';
+import { withMediaBuffer } from '../media/media-buffer.ts';
+import { validateMediaFile } from '../media/validate-media.ts';
+
 const mediaExtensions = new Set(('3g2 3gp aac ac3 aif aiff amr ape asf au avi caf dts eac3 f4v flac flv h264 h265 hevc ivf m2ts m2v m4a m4b m4v ' +
   'mid midi mka mkv mov mp2 mp3 mp4 mpa mpeg mpg mts mxf oga ogg ogv opus rm rmvb tak tta ts vob w64 wav webm wma wmv wv y4m')
   .split(' ').map(extension => '.' + extension));
@@ -28,6 +32,22 @@ export function isMediaContent(buffer: Buffer) {
   return [[0, 188], [4, 192]].some(([start, size]) => buffer.length >= start + size * 2 &&
     [0, 1, 2, 3].every(index => start + size * index >= buffer.length || buffer[start + size * index] === 0x47) &&
     /[\x00-\x08\x0b\x0e-\x1f\x7f\ufffd]/.test(buffer.toString('utf8', 0, size * 4)));
+}
+
+export function hasSilentVideoHandler(buffer: Buffer) {
+  const handler = buffer.indexOf('hdlr');
+  return handler >= 0 && buffer.toString('latin1', handler + 12, handler + 16) === 'vide' && !buffer.includes('soun');
+}
+
+export async function isConfirmedMovie(buffer: Buffer, signal?: AbortSignal) {
+  if (!isMediaContent(buffer)) return false;
+  const { ffprobe } = await resolveMediaBinaries();
+  // Without FFprobe, require a video handler as well as a complete ISO container.
+  // A soundtrack may have cover art instead of a movie track.
+  if (!ffprobe && (buffer.toString('latin1', 4, 8) !== 'ftyp' || !hasSilentVideoHandler(buffer))) return false;
+  const check = await withMediaBuffer(buffer, 'video', file =>
+    validateMediaFile(file, 'video', { signal, binaries: { ffprobe }, selfContained: true }));
+  return check.ok;
 }
 
 const tensorSidecars = new Set(['.pt', '.pth', '.ckpt', '.pkl']);

@@ -2,7 +2,7 @@ import { isMap, isSeq, parseDocument } from 'yaml';
 import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { hasMediaExtension, isMediaContent, isTensorSidecar } from './local-media-format.ts';
+import { hasMediaExtension, hasSilentVideoHandler, isConfirmedMovie, isMediaContent, isTensorSidecar } from './local-media-format.ts';
 import { isJsonStreamNumber, isStreamCount, isStreamField, isStreamNumber } from './comfy-stream-fields.ts';
 import { isHttpErrorDetail, isSerializedTransferFailure, isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
@@ -188,10 +188,8 @@ function mediaKind({ filename, format }: ComfyHistoryOutputItem) {
 }
 
 function couldBeImage(item: ComfyHistoryOutputItem) {
-  const { filename, format } = item;
+  const { filename } = item;
   const ext = path.extname(filename).toLowerCase();
-  // Custom video nodes also use .gif for movies. Real GIF bytes are still accepted on download.
-  if (ext === '.gif' && typeof format === 'string' && /^video\//i.test(format.trim())) return false;
   const kind = mediaKind(item);
   return kind ? kind === 'image' : !extraSidecars.has(ext) && !hasMediaExtension(filename);
 }
@@ -246,9 +244,7 @@ async function probeOutputKind(buffer: Buffer, signal?: AbortSignal) {
   // sound track still needs FFprobe to distinguish video from cover art.
   if (buffer.toString('latin1', 4, 8) === 'ftyp') {
     if (buffer.readUInt32BE(0) === buffer.length) return; // File type box alone has no tracks.
-    const handler = buffer.indexOf('hdlr');
-    if (handler >= 0 && buffer.toString('latin1', handler + 12, handler + 16) === 'vide' &&
-        !buffer.includes('soun')) return;
+    if (hasSilentVideoHandler(buffer)) return;
   }
   const { ffprobe } = await resolveMediaBinaries();
   if (!ffprobe) return;
@@ -765,6 +761,8 @@ export async function collectComfyOutputs(
         outputs.push({ buffer, mimeType, sourceUrl });
         continue;
       }
+      // Even video/h264-mp4 can describe a genuine GIF. Only a complete movie can release its image slot.
+      if (image && /\.gif$/i.test(filename) && await isConfirmedMovie(buffer, signal)) continue;
       const declared = matchingComfyMime(Buffer.from([0]), null, filename, image)
         || matchingComfyMime(Buffer.from([0]), header, '', image)
         || (image && mediaKind(item) === 'image');
