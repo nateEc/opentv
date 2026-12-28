@@ -180,6 +180,32 @@ test('clip audio and transitions stay aligned with the picture',
       assert.ok(Math.abs(durationSec - 9) <= 1 / fps, timing);
     });
 
+    await t.test('a trim keeps the whole selection when the video starts after the sound', async () => {
+      for (const offset of [0.25, 1]) {
+        const delayed = path.join(root, `delayed-${offset}.mp4`);
+        // Only the last quarter second before the end of the selection is white.
+        await exec(ffmpeg!, [
+          '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100:duration=4',
+          '-itsoffset', String(offset), '-f', 'lavfi', '-i',
+          `color=black:s=${width}x${height}:r=${fps}:d=2,drawbox=color=white:t=fill:enable='gte(t,1.75)'`,
+          '-map', '1:v', '-map', '0:a', ...await videoEncoderArgs(ffmpeg!, width, height, fps),
+          '-pix_fmt', 'yuv420p', '-c:a', 'aac', delayed,
+        ]);
+        const trimEndSec = offset + 2;
+        for (const muted of [true, false]) {
+          const { frames, outputPath } = await render(`delayed-${offset}-${muted}`, {
+            clips: [{ path: delayed, trimStartSec: trimEndSec - 1, trimEndSec, muted }],
+          });
+          assert.equal(frames, fps);
+          const { stdout: pixels } = await exec(ffmpeg!, [
+            '-v', 'error', '-i', outputPath, '-vf', 'scale=1:1:flags=area', '-pix_fmt', 'gray', '-f', 'rawvideo', '-',
+          ], { encoding: 'buffer' });
+          assert.ok(Math.abs(pixels.findIndex(value => value > 200) - 18) <= 1, `white from ${pixels.findIndex(value => value > 200)}`);
+          assert.ok(pixels[fps - 1] > 200, 'the last selected frame must be kept');
+        }
+      }
+    });
+
     await t.test('a trim past the end of the sound still mixes', async () => {
       const clips = [{ path: short, trimStartSec: 1.5, trimEndSec: 3, durationSec: 1.5 }];
       const plain = await render('trim-past-sound', { clips });

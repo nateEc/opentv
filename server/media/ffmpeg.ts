@@ -35,6 +35,7 @@ export interface MediaProbeResult {
   durationSec: number;
   /** The container can outlast the picture (for example, a longer audio track). */
   videoDurationSec?: number;
+  videoStartSec?: number; // relative to the start of the file
   rotation?: number;
   width: number;
   height: number;
@@ -280,9 +281,9 @@ export async function probeMedia(filePath: string, signal?: AbortSignal, allowed
   );
 
   const parsed = JSON.parse(stdout) as {
-    format?: { duration?: string };
+    format?: { duration?: string; start_time?: string };
     streams?: Array<{
-      codec_type?: string; codec_name?: string;
+      codec_type?: string; codec_name?: string; start_time?: string;
       side_data_list?: { rotation?: number }[];
       width?: number; height?: number;
       avg_frame_rate?: string;
@@ -310,7 +311,8 @@ export async function probeMedia(filePath: string, signal?: AbortSignal, allowed
   const rotation = videoStream?.side_data_list?.find(item => Number.isFinite(item.rotation))?.rotation;
   return {
     durationSec,
-    ...(Number.isFinite(videoDurationSec) && videoDurationSec > 0 ? { videoDurationSec } : {}),
+    ...(Number.isFinite(videoDurationSec) && videoDurationSec > 0 ? { videoDurationSec,
+      videoStartSec: Number(videoStream?.start_time) - Number(parsed.format?.start_time) || 0 } : {}),
     ...(rotation && { rotation }),
     width: videoStream?.width ?? 0, height: videoStream?.height ?? 0,
     hasAudio: Boolean(audioStream), hasVideo: Boolean(videoStream),
@@ -625,7 +627,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 
       const requested = trimSourceDur !== undefined ? trimSourceDur / speed
         : clip.durationSec && clip.durationSec > 0 ? clip.durationSec : undefined;
-      const available = (probe.videoDurationSec ?? probe.durationSec) - Math.max(0, clip.trimStartSec ?? 0);
+      const available = (probe.videoDurationSec ?? probe.durationSec) + (probe.videoStartSec ?? 0) - Math.max(0, clip.trimStartSec ?? 0);
       let seconds = Math.min(Math.max(0, available) / speed, requested ?? Infinity);
       let frames: number | undefined;
       if (trimSourceDur !== undefined && seconds > 0) {
