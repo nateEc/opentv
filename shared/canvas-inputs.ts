@@ -9,7 +9,7 @@ function connectedText(source: CanvasNode, target?: NodeType, canvas?: CanvasDoc
   const prompt = data.prompt?.trim();
   // The output can hold captions or an earlier brief. An image reads the current brief, or the shots without one.
   if (target === 'image' && source.type === 'script' && isManualStoryboard(data) &&
-      data.storyIdea !== undefined && (!prompt || data.prompt !== data.storyIdea)) {
+      data.storyIdea !== undefined && (!prompt || prompt !== data.storyIdea.trim())) {
     return [prompt || storyboardText(data.scriptShots!),
       ...upstreamTextParts(getOrderedIncomingEntries(canvas, source.id), planned)].join('\n\n');
   }

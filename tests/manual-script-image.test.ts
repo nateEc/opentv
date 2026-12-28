@@ -158,7 +158,7 @@ for (const source of ['generated', 'imported']) {
     const { update, runScript, transfer, render } = await storyboard(t, { generate: true });
     let { prompt, scriptShots } = buildTextNodeDataFromContent(JSON.stringify(shots), 'shots.json');
     if (source === 'generated') {
-      prompt = 'Old idea';
+      prompt = '\u3000Old idea \n';
       await update({ mode: 'chat', prompt, scriptShots: [] });
       const { node } = await runScript();
       scriptShots = node.data.scriptShots;
@@ -170,7 +170,8 @@ for (const source of ['generated', 'imported']) {
     await update({ prompt: 'Optimized' });
     assert.equal(await render(), 'Optimized');
     await runScript();
-    await update({ prompt });
+    // The dock restores the trimmed prompt.
+    await update({ prompt: prompt!.trim() });
     assert.equal(await render(), patch.outputText);
     const again = edited(scriptShots!, { scene: 'Edited harbor' });
     await update(again);
