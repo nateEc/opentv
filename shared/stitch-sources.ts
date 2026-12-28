@@ -81,10 +81,14 @@ function matchPanels(
   });
 }
 
-interface Voice { durationSec: number; clipIndex?: number }
+interface Voice { durationSec: number; clipIndex?: number; scripted?: boolean }
+
+export function isScriptedVoice(nodes: CanvasNode[], id?: string) {
+  return !!id && nodes.some(node => node.data.scriptShots?.some(shot => shot.audioNodeId === id));
+}
 
 // Play voices one after another in connection order, each at its clip or else the next cut.
-export function sequenceVoices<T extends Voice>(voices: T[], cuts: number[]): Map<T, number> {
+export function sequenceVoices<T extends Voice>(voices: T[], cuts: number[], minimum = 0.5): Map<T, number> {
   const starts = new Map<T, number>();
   let cursor = 0;
   let next = 0;
@@ -92,25 +96,28 @@ export function sequenceVoices<T extends Voice>(voices: T[], cuts: number[]): Ma
     const mapped = voice.clipIndex === undefined ? undefined : cuts[voice.clipIndex];
     const start = Math.max(cursor, mapped ?? cuts[next] ?? cursor);
     starts.set(voice, start);
-    cursor = start + Math.max(0.5, voice.durationSec);
+    cursor = start + Math.max(minimum, voice.durationSec);
     next = voice.clipIndex === undefined ? next + 1 : Math.max(next, voice.clipIndex + 1);
   }
   return starts;
 }
 
-// Voices tied to clips swap places so they follow the cuts. Rearranging the others can change
-// the order of dialogue, so do it only when recordings would be cut short and another plan plays all of them.
+// Voices tied to clips swap places so they follow the cuts. If recordings would be cut short,
+// use the plan that loses the smallest share of them, preferring plans that change less.
+// Scripted lines without a clip never move ahead of earlier dialogue.
 export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], videoEnd: number): Map<T, number> {
   const isTied = (voice: T) => voice.clipIndex !== undefined && cuts[voice.clipIndex] !== undefined;
   const tied = voices.filter(isTied).sort((a, b) => a.clipIndex! - b.clipIndex!);
   const free = voices.filter(voice => !isTied(voice));
+  // Compare shares, so a short line counts as much as a long narration. Ignore an inaudible tail.
   const lost = (starts: Map<T, number>) => voices.reduce((sum, voice) => {
     const over = starts.get(voice)! + voice.durationSec - videoEnd;
-    return sum + (over > 0.001 ? Math.min(over, voice.durationSec) : 0);
+    return sum + (over > 0.05 ? Math.min(1, over / voice.durationSec) : 0);
   }, 0);
 
   let slot = 0;
-  const byCut = sequenceVoices(voices.map(voice => isTied(voice) ? tied[slot++] : voice), cuts);
+  const ordered = voices.map(voice => isTied(voice) ? tied[slot++] : voice);
+  const byCut = sequenceVoices(ordered, cuts);
   if (!tied.length || !lost(byCut)) return byCut;
 
   // Tied voices keep their cuts. The others take the next cut with room, or else the earliest gap.
@@ -153,8 +160,10 @@ export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], vid
     return starts;
   }
 
-  const connected = sequenceVoices(voices, cuts);
-  return [fillGaps(cuts), fillGaps([]), interleave()].find(plan => !lost(plan)) ?? (lost(connected) < lost(byCut) ? connected : byCut);
+  const plans = [byCut, sequenceVoices(ordered, cuts, 0)];
+  if (!free.some(voice => voice.scripted)) plans.push(fillGaps(cuts), fillGaps([]), interleave());
+  plans.push(sequenceVoices(voices, cuts));
+  return plans.reduce((best, plan) => lost(plan) < lost(best) - 0.001 ? plan : best);
 }
 
 function planShotAudio(

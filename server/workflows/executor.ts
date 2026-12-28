@@ -37,6 +37,7 @@ import { canSkipWork, isImageLimit, withoutBlockedBranches } from './blocked-bra
 import { bindExecutionProvider, requireUpscaleReview, validateBindings, validateInputMedia, type GenerationGateway, type NodeModelValidationContext } from './execution-provider.ts';
 export type { GeneratedMediaOutput, NodeModelValidationContext } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
+import { isScriptedVoice } from '../../shared/stitch-sources.ts';
 import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import { getAllSelectedPresetIds, hasDelimitedPresetSnippet } from '../../shared/node-presets.ts';
@@ -83,7 +84,7 @@ import {
 import { getOpenDesignVideoQueue } from '../providers/opendesign-video-queue.ts';
 import { castVoices, compatibleVoice, speechVoices } from '../../shared/speech-voices.ts';
 import { emitEvent, type WorkflowOutcome } from '../events.ts';
-import { buildEditorSrt, ffmpegMedia, type MediaProbeResult } from '../media/ffmpeg.ts';
+import { buildEditorSrt, ffmpegMedia, type MediaProbeResult, type StitchAudioInput } from '../media/ffmpeg.ts';
 import { missesOriginal, restoreExpanded, submittedExpand } from '../media/expand-image.ts';
 import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
 import { assertValidMediaInputs, type MediaInputCheckItem } from '../media/validate-media.ts';
@@ -1480,13 +1481,7 @@ export class WorkflowExecutor {
       if (shot.audioNodeId && index < clipsForTiming.length) audioNodeIdToClipIndex.set(shot.audioNodeId, index);
     });
 
-    const rawAudioTracks: Array<{
-      path: string;
-      role?: 'voiceover' | 'bgm' | 'sfx';
-      startSec?: number;
-      clipIndex?: number;
-      volume?: number;
-    }> = [];
+    const rawAudioTracks: StitchAudioInput[] = [];
     const missingAudios: MediaInputCheckItem[] = [];
     for (const entry of audioAssets) {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
@@ -1520,8 +1515,8 @@ export class WorkflowExecutor {
               : 'voiceover');
         const clipIndex = audioNodeIdToClipIndex.get(entry.node.id);
         rawAudioTracks.push({
-          path: abs,
-          role,
+          path: abs, role,
+          scripted: isScriptedVoice(canvas.nodes, entry.node.id),
           ...(clipIndex !== undefined ? { clipIndex } : {}),
           volume: role === 'bgm' ? 0.25 : 1.0,
         });

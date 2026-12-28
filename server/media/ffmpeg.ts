@@ -69,6 +69,8 @@ export interface StitchAudioInput {
   role?: 'voiceover' | 'bgm' | 'sfx';
   startSec?: number;
   clipIndex?: number;
+  /** Dialogue of a script shot. It keeps its place after earlier lines. */
+  scripted?: boolean;
   volume?: number;
   loop?: boolean;
   trimStartSec?: number;
@@ -989,12 +991,12 @@ export async function alignSequentialAudioTracks(
     cursor += dur;
   }
 
-  const voices: Array<{ track: StitchAudioInput; durationSec: number; clipIndex?: number }> = [];
+  const voices: Array<{ track: StitchAudioInput; durationSec: number; clipIndex?: number; scripted?: boolean }> = [];
   for (const track of tracks) {
     if (track.startSec !== undefined || track.role === 'bgm' || track.role === 'sfx') continue;
     // An unreadable or empty file reserves three seconds.
     const durationSec = await probeMedia(track.path, signal).then(p => p.durationSec > 0 ? p.durationSec : 3, () => 3);
-    voices.push({ track, durationSec, clipIndex: track.clipIndex });
+    voices.push({ track, durationSec, clipIndex: track.clipIndex, scripted: track.scripted });
   }
   const starts = scheduleVoices(voices, clipStartTimes, cursor);
   const connected = sequenceVoices(voices, clipStartTimes);
