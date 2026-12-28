@@ -215,7 +215,7 @@ test('reused storyboards keep each caption and voice with its clip after shots a
   // E22 and E25 have a long standalone voice X. It fits beside voice B only in one gap, or before it.
   for (const [id, shots] of [['E15', 'Az B2'], ['E16', 'A1 Bz C3'], ['E18'], ['E19'],
     ['E20', 'A1 Bz C3'], ['E21'], ['E22'],
-    ['E23', 'A- Bz'], ['E24', 'Az B-'], ['E25'], ['E26'], ['E27']]) {
+    ['E23', 'A- Bz'], ['E24', 'Az B-'], ['E25'], ['E26'], ['E27'], ['E28']]) {
     const { server, project, canvas, media } = await fixture(t, true, { E22: 1.5, E25: 2.4 }[id as string]);
     const { store, templateStore } = server;
     const row = stitchCases.find(r => r.id === id)!;
@@ -235,7 +235,7 @@ test('reused storyboards keep each caption and voice with its clip after shots a
   }
 });
 
-test('a reused script that lost every visual captions replacement clips only after it is reconnected', async t => {
+test('a reused script that lost every visual never captions replacement clips', async t => {
   const { server, project, canvas, media } = await fixture(t);
   const { store, templateStore, executor } = server;
   const row = stitchCases.find(r => r.id === 'E17')!;
@@ -254,11 +254,7 @@ test('a reused script that lost every visual captions replacement clips only aft
   const copy = await reuse(doc);
   for (const each of [copy, await reuse(copy), await importCanvasFromZip(store, project.id, buffer)]) {
     assert.deepEqual(await captions(each), []);
-    const id = (type: string) => each.nodes.find(n => n.type === type)!.id;
-    each.edges.push({ id: 'again', source: id('script'), target: id('editor') });
-    assert.deepEqual(await captions(each), ['A', 'B']);
-    // The new edge is deliberate, so another reuse keeps it.
-    assert.deepEqual(await captions(await reuse(each)), ['A', 'B']);
+    assert.equal(each.edges.length, doc.edges.length);
   }
 });
 

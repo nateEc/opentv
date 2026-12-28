@@ -18,10 +18,13 @@ export function reconnectScriptShots(nodes: CanvasNode[], source: CanvasNode, ta
   if (target.type !== 'image' && target.type !== 'video') return nodes;
   const shots = source.data.scriptShots;
   if (!shots?.some(shot => shot.visualBindingDetached)) return nodes;
+  const live = (id?: string) => nodes.some(node => node.id === id);
   const scriptShots = shots.map(shot => {
     if (!shot.visualBindingDetached) return shot;
     const copy = { ...shot };
     delete copy.visualBindingDetached;
+    if (!live(copy.imageNodeId)) delete copy.imageNodeId;
+    if (!live(copy.videoNodeId)) delete copy.videoNodeId;
     return copy;
   });
   return nodes.map(node => node.id === source.id ? { ...node, data: { ...node.data, scriptShots } } : node);

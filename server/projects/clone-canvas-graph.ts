@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { isDetachedScript, remapClonedShotBindings } from '../../shared/canvas-graph.ts';
+import { remapClonedShotBindings } from '../../shared/canvas-graph.ts';
 import { isWorkflowSource } from '../../shared/media-refs.ts';
 import type { CanvasGraph } from '../../shared/canvas-groups.ts';
 import { cloneConnections } from './clone-connections.ts';
@@ -18,11 +18,17 @@ export function cloneCanvasGraph(source: CanvasGraph) {
   });
 
   remapClonedShotBindings(nodes, idMap);
-  // A script whose shots all just lost their visuals has nothing left to give the editor it fed. Keeping that
-  // edge would caption replacement clips by position, as a new edge does on purpose.
-  const emptied = new Set(source.nodes
-    .filter((node, i) => isDetachedScript(nodes[i]) && !isDetachedScript(node)).map(node => node.id));
+  // An editor pairs a directly connected script with clips by position. Keep the missing IDs there,
+  // so a deleted shot still holds its place but its dialogue cannot move to a replacement clip.
   const editors = new Set(source.nodes.filter(node => node.type === 'editor').map(node => node.id));
-  const edges = source.edges.filter(edge => !(emptied.has(edge.source) && editors.has(edge.target)));
-  return { nodes, ...cloneConnections({ ...source, edges }, idMap) };
+  const direct = new Set(source.edges.filter(edge => editors.has(edge.target)).map(edge => edge.source));
+  source.nodes.forEach(({ id, data }, i) => {
+    if (!direct.has(id)) return;
+    nodes[i].data.scriptShots?.forEach((shot, j) => {
+      if (!shot.visualBindingDetached || shot.imageNodeId || shot.videoNodeId) return;
+      const { imageNodeId, videoNodeId } = data.scriptShots![j];
+      Object.assign(shot, { imageNodeId, videoNodeId });
+    });
+  });
+  return { nodes, ...cloneConnections(source, idMap) };
 }
