@@ -2,6 +2,7 @@ import { visitCanvasMedia } from './canvas-assets.ts';
 import { copyFile, link, mkdir, rm, readdir, readFile, realpath, stat, inLibrary } from './project-files.ts';
 import { compression, compressedStream } from './archive-output.ts';
 import { isWorkflowSource } from '../../shared/media-refs.ts';
+import { scriptTextOrigin } from '../../shared/canvas-inputs.ts';
 import { BRAND } from '../../shared/brand.ts';
 import type { ZipFile } from 'yauzl';
 import { archiveEntries, extractFile, isSafeArchiveRelativePath, readDocument, withArchive } from './archive-reader.ts';
@@ -410,15 +411,14 @@ async function projectArchive(
         data.editorTimeline = { ...data.editorTimeline, clips };
       }
       if (mode === 'lightweight') {
+        if (node.type === 'script' && data.scriptShots?.length) data.scriptTextOrigin = scriptTextOrigin(data);
         delete data.takeHistory;
       } else if (data.takeHistory) {
-        data.takeHistory = await Promise.all(
-          data.takeHistory.map(async (take) =>
-            take.outputAssets
-              ? { ...take, outputAssets: await Promise.all(take.outputAssets.map(inline)) }
-              : take,
-          ),
-        );
+        data.takeHistory = await Promise.all(data.takeHistory.map(async (take) =>
+          take.outputAssets
+            ? { ...take, outputAssets: await Promise.all(take.outputAssets.map(inline)) }
+            : take,
+        ));
       }
       updatedNodes.push({ ...node, data });
     }

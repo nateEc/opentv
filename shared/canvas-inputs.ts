@@ -1,26 +1,43 @@
 import { canonicalizeVideoMode } from './model-capabilities.ts';
 import { getOrderedIncomingEntries } from './media-refs.ts';
-import type { AssetRef, CanvasDocument, CanvasNode, NodeType, StoryEntity } from './types.ts';
+import type { AssetRef, CanvasDocument, CanvasNode, CanvasNodeData, NodeType, StoryEntity } from './types.ts';
+
+// Lightweight archives drop takes. Keep only the relevant value so a later
+// edit to the prompt or summary stops matching the saved origin.
+export function scriptTextOrigin(data: CanvasNodeData): CanvasNodeData['scriptTextOrigin'] {
+  const input = data.prompt?.trim();
+  const output = data.outputText?.trim();
+  const saved = data.scriptTextOrigin;
+  // Match the local text only. A take may also contain upstream text or presets.
+  if (input) {
+    const generated = saved?.generationPrompt === input || data.takeHistory?.some(take =>
+      take.mode !== 'manual' && take.textContent && (take.prompt === input || take.prompt?.startsWith(input + '\n\n')));
+    if (generated) return { generationPrompt: input };
+  }
+  if (output) {
+    const cached = saved?.cachedManualOutput === output || data.takeHistory?.some(take =>
+      take.mode === 'manual' && take.prompt?.trim() === output && take.textContent?.trim() === output);
+    if (cached) return { cachedManualOutput: output };
+  }
+}
 
 function connectedText(source: CanvasNode, target?: NodeType, canvas?: CanvasDocument, planned?: ReadonlySet<string>) {
-  const { prompt, outputText, mode, scriptShots, takeHistory } = source.data;
+  const { prompt, outputText, mode, scriptShots } = source.data;
   const output = outputText?.trim();
   const input = prompt?.trim();
   if (target === 'image' && source.type === 'script' && mode === 'manual' && scriptShots?.length) {
     // Imports store the formatted shots in prompt. Generated scripts keep the
     // story idea there, even after the editor switches them to manual mode.
     const imported = input && /^Shot -?(?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) \[.*?\] \(\d+(?:\.\d+)?s\):/s.test(input);
-    const generated = takeHistory?.some(take => take.mode !== 'manual' && take.textContent &&
-      (!input || take.prompt === input || take.prompt?.startsWith(input + '\n\n')));
-    if (output && (imported || generated)) return output;
+    const origin = scriptTextOrigin(source.data);
+    const local = output && (imported || origin?.generationPrompt) ? output : input;
 
     // A manual take caches the combined prompt, without separating the local
     // brief from connected text. Recompose it from the current inputs.
     const connected = upstreamTextParts(getOrderedIncomingEntries(canvas, source.id), planned);
-    if (input || connected.length) return [input, ...connected].filter(Boolean).join('\n\n');
+    if (local || connected.length) return [local, ...connected].filter(Boolean).join('\n\n');
     // Clearing the brief must also suppress its cached copy from a manual run.
-    if (output && takeHistory?.some(take => take.mode === 'manual' &&
-        take.prompt?.trim() === output && take.textContent?.trim() === output)) return;
+    if (origin?.cachedManualOutput) return;
   }
   return output || input;
 }

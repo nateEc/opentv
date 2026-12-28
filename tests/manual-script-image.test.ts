@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { buildTextNodeDataFromContent } from '../shared/asset-drop.ts';
@@ -25,7 +26,7 @@ async function storyboard(t: TestContext, imagePrompt = frame, generate = false)
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = new ProjectStore(dir);
   const { project, canvas } = await store.createProject({ name: 'Night train' });
-  const ids = [project.id, canvas.id] as const;
+  let ids: [string, string] = [project.id, canvas.id];
   const { node: script } = await store.addNode(...ids, {
     type: 'script', data: { mode: 'manual', prompt: original, scriptShots: shots },
   });
@@ -44,6 +45,12 @@ async function storyboard(t: TestContext, imagePrompt = frame, generate = false)
   return {
     update: (data: Partial<typeof script.data>) => store.updateNode(...ids, script.id, { data }),
     runScript: () => executor().runNode(...ids, script.id),
+    async transfer() {
+      const { buffer } = await exportProjectZip(store, ids[0], { mode: 'lightweight' });
+      const imported = await importProjectZip(store, buffer);
+      ids = [imported.project.id, imported.canvas.id];
+      assert.equal(imported.canvas.nodes.find(n => n.id === script.id)!.data.takeHistory, undefined);
+    },
     async connectText() {
       const { node } = await store.addNode(...ids, { type: 'text', data: { prompt: 'Blue coat' } });
       await store.connectNodes(...ids, { source: node.id, sourceHandle: 'out_text', target: script.id, targetHandle: 'prompt' });
@@ -59,6 +66,59 @@ async function storyboard(t: TestContext, imagePrompt = frame, generate = false)
     },
   };
 }
+
+test('a lightweight transfer keeps the edited storyboard instead of the generation prompt', async t => {
+  const { update, runScript, transfer, render, connectText } = await storyboard(t, '', true);
+  await update({ mode: 'chat', prompt: 'Old idea', scriptShots: [] });
+  const { node } = await runScript();
+  const rows = node.data.scriptShots!;
+  await update(resolveNodeModeSwitchPatch({
+    nodeType: 'script', nodeData: node.data, modeId: 'manual', models: [], providers: [], accountStatus: null,
+  }));
+  const patch = manualScript(rows.with(0, editShot(rows[0], { ...rows[0], scene: 'Edited pier' })!));
+  await update(patch);
+  await transfer();
+  const prompt = await render();
+  assert.match(prompt, /Edited pier/);
+  assert.doesNotMatch(prompt, /Old idea/);
+  await connectText();
+  assert.equal(await render(), patch.outputText + '\n\nBlue coat');
+  await update({ prompt: 'New brief' });
+  assert.equal(await render(), 'New brief\n\nBlue coat');
+  await runScript();
+  await update({ prompt: '' });
+  assert.equal(await render(), 'Blue coat');
+});
+
+test('a cleared manual brief stays cleared after a lightweight transfer', async t => {
+  const { update, runScript, transfer, render } = await storyboard(t);
+  await runScript();
+  await update({ prompt: '' });
+  await transfer();
+  assert.equal(await render(), frame);
+});
+
+test('a lightweight transfer preserves a separate brief through caption edits', async t => {
+  const { update, runScript, transfer, render } = await storyboard(t, '');
+  await runScript();
+  await update(manualScript(shots));
+  await transfer();
+  assert.equal(await render(), original);
+  await update({ prompt: 'Foggy station' });
+  await update(manualScript(shots.with(0, editShot(shots[0], { ...shots[0], dialogue: 'Hello' })!)));
+  assert.equal(await render(), 'Foggy station');
+});
+
+test('edited JSON shots include connected text and clearing the prompt keeps that text', async t => {
+  const { update, connectText, render } = await storyboard(t, '');
+  await connectText();
+  const imported = buildTextNodeDataFromContent(JSON.stringify(shots), 'shots.json');
+  const patch = manualScript(shots.with(0, editShot(shots[0], { ...shots[0], scene: 'Edited pier' })!));
+  await update({ prompt: imported.prompt, ...patch });
+  assert.equal(await render(), patch.outputText + '\n\nBlue coat');
+  await update({ prompt: '' });
+  assert.equal(await render(), 'Blue coat');
+});
 
 test('editing or clearing a caption keeps the independent visual brief in the outgoing image prompt', async t => {
   const { update, render } = await storyboard(t);
@@ -153,7 +213,7 @@ for (const imagePrompt of [frame, '']) {
 
   for (const mode of ['chat', 'director']) {
     test(`generated ${mode} shots supply the manual summary (image=${!!imagePrompt})`, async t => {
-      const { update, runScript, render } = await storyboard(t, imagePrompt, true);
+      const { update, runScript, render, connectText } = await storyboard(t, imagePrompt, true);
       await update({ mode, scriptShots: [] });
       const { node } = await runScript();
       const rows = node.data.scriptShots!;
@@ -169,6 +229,9 @@ for (const imagePrompt of [frame, '']) {
       assert.equal(await render(), prefix + patch.outputText);
       await update({ prompt: 'New visual brief' });
       assert.equal(await render(), prefix + 'New visual brief');
+      await connectText();
+      await update({ prompt: '' });
+      assert.equal(await render(), prefix + 'Blue coat');
     });
   }
 }

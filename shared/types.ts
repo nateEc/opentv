@@ -5,8 +5,7 @@ export type { EditorSubtitleItem, SubtitleStyleKind } from './editor-subtitle.ts
 import type { TelemetryPreferences } from './telemetry-consent.ts';
 import type {
   AgentApproval, AgentChoiceCard, AgentChoiceCardResponse,
-  AgentDiscoveryKind,
-  AgentErrorCode,
+  AgentDiscoveryKind, AgentErrorCode,
   AgentFileOperation,
   AgentFollowUpMode,
   AgentMessagePhase, AgentModelOption, AgentPermissionMode, AgentSessionState,
@@ -388,6 +387,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   height?: number;
   presets?: NodeStylePresets;
   scriptShots?: ScriptShot[];
+  scriptTextOrigin?: { generationPrompt?: string; cachedManualOutput?: string };
   adaptContinuity?: {
     assetId: string;
     status: 'observed' | 'unavailable';
