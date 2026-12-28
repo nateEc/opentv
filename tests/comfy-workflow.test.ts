@@ -116,6 +116,29 @@ test('numbered edit inputs follow canvas order and reuse uploads for repeated sl
 
 for (const engine of ['comfyui', 'freevideo']) {
   for (const path of ['image edit', 'video']) {
+    test(engine + ' preserves a wrapped scalar image for ' + path, async t => {
+      const video = path === 'video';
+      const { prompts, uploads } = backend(t, video);
+      const referenceImages = [makeValidPng()];
+      const input = { notes: 'engine=' + engine, prompt: 'shot', referenceImages };
+      const workflow = JSON.stringify({
+        1: { class_type: 'LoadImage', inputs: { image: { __value__: '{{REF_IMAGE_1}}' } } },
+        2: { class_type: 'CLIPTextEncode', inputs: { text: '{{PROMPT}}' } },
+      });
+      if (video) {
+        await generateLocalVideo({ ...videoOptions, ...input, model: 'local/minimax-h3-ref2va', mode: 'reference-to-video' },
+          { OPENTV_LOCAL_H3_WORKFLOW: workflow });
+      } else {
+        await generateLocalImage({ ...options, ...input }, { OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: workflow });
+      }
+      assert.deepEqual(uploads, referenceImages);
+      const filename = video ? 'inputs/start "{{LAST_FRAME}}".png' : 'inputs/ref "{{WIDTH}}".png';
+      assert.deepEqual(prompts, [{
+        1: { class_type: 'LoadImage', inputs: { image: { __value__: filename } } },
+        2: { class_type: 'CLIPTextEncode', inputs: { text: 'shot' } },
+      }]);
+    });
+
     test(engine + ' preserves wrapped references and the input annotation for ' + path, async t => {
       const video = path === 'video';
       const { prompts, uploads, filenames } = backend(t, video);

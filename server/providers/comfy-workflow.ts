@@ -57,8 +57,8 @@ function requireImageInputs(graph: Graph, setting: string, referenceCount: numbe
     // LoadImage uses "image". Custom nodes can take a ref or a list of refs directly.
     for (const [key, value] of Object.entries(inputs)) {
       if (!/^(?:images?|refs?|references?|ref(?:erence)?_images?)(?:_?\d+)?$/i.test(key)) continue;
-      // Inspect ComfyUI literal lists without changing the wrapper or annotation used by bind().
-      const literal = isRecord(value) && Array.isArray(value.__value__) ? value.__value__ : value;
+      // Inspect ComfyUI literals without changing the wrapper or annotation used by bind().
+      const literal = isRecord(value) ? value.__value__ : value;
       const items = Array.isArray(literal) ? literal : [literal];
       // ComfyUI links are [nodeId, outputIndex], not lists of uploaded files.
       if (items.every(item => typeof item === 'string')) {
