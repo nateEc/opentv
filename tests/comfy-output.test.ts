@@ -402,9 +402,10 @@ async function mixedImageBatch(t: TestContext, engine: string, type: string, mid
   const dir = await mkdtemp(join(tmpdir(), 'mixed-output-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const paths = ['frame.png', 'frame-2.png', 'frame-3.png'].slice(0, count).map(name => join(dir, name));
-  const numbered = /[2２]\.gif$/.test(middle[0]);
-  const first: Candidate = [numbered ? middle[0].replace(/[2２]\.gif/, digit => digit[0] === '2' ? '1.png' : '１.png') : 'first.png', makeValidPng(21), 'image/png', 200, type];
-  const last: Candidate = [numbered ? middle[0].replace(/[2２]\.gif/, digit => digit[0] === '2' ? '3.png' : '３.png') : 'last.png', makeValidPng(42), 'image/png', 200, type];
+  const names = /２/.test(middle[0]) ? ['img１.png', 'img３.png']
+    : middle[0].startsWith('frame') ? ['frame_00001.png', 'frame_00003.png'] : ['first.png', 'last.png'];
+  const first: Candidate = [names[0], makeValidPng(21), 'image/png', 200, type];
+  const last: Candidate = [names[1], makeValidPng(42), 'image/png', 200, type];
   const other: Candidate = type === 'output'
     ? ['preview.png', makeValidPng(99), 'image/png', 200, 'temp']
     : ['expired.png', Buffer.alloc(0), undefined, 404, 'output'];
@@ -488,6 +489,8 @@ for (const engine of ['comfyui', 'freevideo']) {
   for (const [name, [filename, body, mime, format]] of Object.entries({
     'a movie in a numbered series': ['frame_00002.gif', VALID_MP4_BUFFER, 'video/mp4', 'video/h264-mp4'],
     'a movie in a series with fullwidth numbers': ['img２.gif', VALID_MP4_BUFFER, 'video/mp4', 'video/h264-mp4'],
+    'a movie in a series with uneven separators': ['frame-0002_.gif', VALID_MP4_BUFFER, 'video/mp4', 'video/h264-mp4'],
+    'a movie labelled video/gif in the history': ['middle.gif', VALID_MP4_BUFFER, 'video/mp4', 'video/gif'],
     'a movie labelled as a GIF in the history': ['middle.gif', VALID_MP4_BUFFER, 'video/mp4', 'image/gif'],
     'a movie labelled as a GIF by the server': ['middle.gif', VALID_MP4_BUFFER, 'image/gif', undefined],
     'a movie without pictures': ['middle.gif', zeroedMovie, 'video/mp4', 'video/h264-mp4'],

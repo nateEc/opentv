@@ -37,17 +37,17 @@ export function isMediaContent(buffer: Buffer) {
 
 interface OutputFile { filename: string; format?: unknown }
 
-// The same for frame_00001.png and frame_00002.gif, and nothing for a name without a number.
+// The letters of a numbered name: the same for frame_00001.png and frame-00002_.gif.
 function frameSeries({ filename }: OutputFile) {
   const { name } = path.parse(filename);
-  return /\p{Nd}/u.test(name) ? name.replace(/\p{Nd}+/gu, '#').toLowerCase() : undefined;
+  return /\p{N}/u.test(name) ? name.replace(/\P{L}+/gu, '').toLowerCase() : undefined;
 }
 
 /** Image workflows can add a movie named .gif. It holds the place of a picture if a label or its number says so. */
 export async function isExtraMovie(item: OutputFile, batch: readonly OutputFile[], type: string, buffer: Buffer, signal?: AbortSignal) {
-  if (!/\.gif$/i.test(item.filename) || !isMediaContent(buffer) || [type, item.format].some(label => /^\s*image\//i.test(String(label)))) return false;
+  if (!/\.gif$/i.test(item.filename) || !isMediaContent(buffer) || [type, item.format].some(label => /^\s*image\/|gif/i.test(String(label)))) return false;
   const series = frameSeries(item);
-  if (series && batch.some(other => other !== item && frameSeries(other) === series)) return false;
+  if (series !== undefined && batch.some(other => other !== item && frameSeries(other) === series)) return false;
   const binaries = await resolveMediaBinaries();
   // Only a movie that can be decoded to its end is sure not to be a failed picture. Without FFprobe a missing decoder passes.
   return !!binaries.ffmpeg && !!binaries.ffprobe && (await withMediaBuffer(buffer, 'video', file =>
