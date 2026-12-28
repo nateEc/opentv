@@ -2,10 +2,9 @@ import { constants, type Stats } from 'node:fs';
 import { access, chmod, readlink, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { copyFile, lstat, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from '../projects/project-files.ts';
+import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from '../projects/project-files.ts';
 import { assertActiveLibrary } from '../projects/library-scope.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
-import { localImageMime } from './local-image-format.ts';
 import type { MediaGenerationResult } from './store.ts';
 
 type Save = () => Promise<MediaGenerationResult>;
@@ -47,7 +46,7 @@ function guards(file: string, expected?: Stats) {
   } };
 }
 
-type Destination = { savedPath: string; buffer: Buffer; target: string; keepGif?: boolean };
+type Destination = { savedPath: string; buffer: Buffer; target: string; onlyNew?: boolean };
 
 function filename(file: string) {
   const name = path.basename(file);
@@ -207,13 +206,6 @@ function undoNewFile(file: Destination, next: string, staged: Stats) {
   });
 }
 
-// A movie named .gif can stand for a GIF that failed. Never replace that saved GIF with another picture.
-async function assertNotGif(file: string) {
-  if ((await existing(file))?.isFile() && localImageMime(await readFile(file)) === 'image/gif') {
-    throw Object.assign(new Error('A movie took the place of a saved GIF.'), { code: 'LOCAL_OUTPUT_INVALID' });
-  }
-}
-
 async function publish(outputs: Destination[]) {
   const stages = new Map<string, string>();
   const identities = new Set<string>();
@@ -224,6 +216,10 @@ async function publish(outputs: Destination[]) {
       const { target } = output;
       const dir = path.dirname(target);
       const previous = await existing(target);
+      // A left out movie can stand for a failed picture, so a saved file here may be the only copy of another one.
+      if (previous && output.onlyNew) {
+        throw Object.assign(new Error('This batch left out a movie and cannot replace saved files.'), { code: 'LOCAL_OUTPUT_INVALID' });
+      }
       let stage = stages.get(dir);
       if (!stage) {
         try {
@@ -253,7 +249,6 @@ async function publish(outputs: Destination[]) {
           await chmod(backup, 0o600);
         }
         await access(backup, constants.R_OK);
-        if (output.keepGif && localImageMime(output.buffer) !== 'image/gif') await assertNotGif(backup);
         files.push({ ...output, previous, backup });
       } else {
         const next = path.join(stage, String(i));
@@ -305,16 +300,15 @@ export async function saveLocalMedia(result: MediaGenerationResult, target?: str
   if (!target || !result.outputs.length) return result;
   const ext = path.extname(target);
   const stem = ext ? target.slice(0, -ext.length) : target;
-  const outputPath = (i: number) => i === 0 ? target : `${stem}-${i + 1}${ext}`;
   const outputs = result.outputs.map((output, i) => ({
-    ...output, savedPath: outputPath(i),
+    ...output, savedPath: i === 0 ? target : `${stem}-${i + 1}${ext}`,
   }));
   async function write() {
     const first = outputs[0].savedPath;
     filename(first);
     await mkdir(path.dirname(first), { recursive: true });
     const destinations = await Promise.all(outputs.map(async ({ buffer, savedPath }) =>
-      ({ buffer, savedPath, target: await resolveTarget(savedPath), keepGif: result.leftOutMovie })));
+      ({ buffer, savedPath, target: await resolveTarget(savedPath), onlyNew: result.leftOutMovie })));
     if (new Set(destinations.map(file => file.target)).size !== destinations.length) {
       throw new Error('Multiple outputs resolve to the same file.');
     }
@@ -326,7 +320,6 @@ export async function saveLocalMedia(result: MediaGenerationResult, target?: str
     for (const dir of dirs) writes.set(dir, gate.promise);
     try {
       await Promise.all(previous);
-      if (result.leftOutMovie) await assertNotGif(await resolveTarget(outputPath(outputs.length)));
       await publish(destinations);
     } finally {
       gate.resolve();
