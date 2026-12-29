@@ -101,7 +101,7 @@
   {"id": "E18", "shots": "A1 B2 C3 X4", "clips": "2341", "entry": "E", "sub": "B/C/X/A", "voice": "B/C/X/A"},
   {"id": "E19", "shots": "A1 B2 C3 X4", "clips": "2341", "entry": "E", "voices": "XACB", "sub": "B/C/X/A", "voice": "B/C/X/A"},
   {"id": "E20", "shots": "A1 Bz C3", "clips": "143", "entry": "E", "voices": "AC", "connect": "AC", "script": true, "sub": "A/-/C", "voice": "A/-/C"},
-  {"id": "E21", "shots": "X4", "clips": "1234", "entry": "E", "voices": "XABC", "connect": "XABC", "sub": "-/-/-/X", "voice": "A/B/C/X", "tracks": "A B C X4"},
+  {"id": "E21", "shots": "X4", "clips": "1234", "entry": "E", "voices": "XABC", "connect": "XABC", "sub": "-/-/-/X", "voice": "B/C/-/X~A", "tracks": "A B C X4"},
   {"id": "E22", "shots": "B2", "clips": "123", "entry": "E", "voices": "BX", "connect": "BX", "sub": "-/B/-", "voice": "-/B/X~X", "tracks": "B2 X"},
   {"id": "E23", "shots": "A- Bz", "clips": "12", "entry": "E", "voices": "A", "connect": "A", "script": true, "sub": "A/-", "voice": "A/-"},
   {"id": "E24", "shots": "Az B-", "clips": "12", "entry": "E", "voices": "B", "connect": "B", "script": true, "sub": "-/B", "voice": "-/B"},

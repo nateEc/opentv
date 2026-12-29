@@ -217,15 +217,17 @@ test('voices keep their connection order unless another plan loses less of the r
   assert.deepEqual(plan([{ durationSec: 0.504 }, { durationSec: 0.504, clipIndex: 1 }, { durationSec: 0.65, clipIndex: 3 }, { durationSec: 0.504 }]), [0, 1, 3, 3.65]);
   assert.deepEqual(plan([{ durationSec: 0.5 }, { durationSec: 0.8, clipIndex: 1 }, { durationSec: 0.84, clipIndex: 3 }, { durationSec: 1.5 }]), [0, 1, 3, 3.84]);
   assert.deepEqual(plan([{ durationSec: 0.24, clipIndex: 0 }, { durationSec: 0.32 }, { durationSec: 1.09 }], 3), [0, 1, 2]);
+  const narration = [{ durationSec: 0.24, clipIndex: 0 }, { durationSec: 0.32 }, { durationSec: 0.32 }, { durationSec: 1.01 }];
+  assert.deepEqual(plan([...narration, { ...short }]), [0, 1, 2, 3, 0.24]);
   // Encoder padding does not count as a conflict, and only the opening voice that conflicts moves.
   const swappedLines = [{ ...short, clipIndex: 2 }, { ...short, clipIndex: 1 }];
   assert.deepEqual(plan([{ durationSec: 1.019 }, ...swappedLines]), [0, 2, 1.019]);
   assert.deepEqual(plan([{ durationSec: 0.8 }, { durationSec: 0.8 }, ...swappedLines]), [0, 3, 2, 1]);
   // A voice between two swapped ones cannot take the later one's cut.
   assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short }, { ...short, clipIndex: 0 }]), [1, 2, 0]);
-  // A voice that runs out of time follows the previous one directly. It takes an earlier gap only if it would not play at all.
-  assert.deepEqual(plan([{ ...short, clipIndex: 3 }, { ...short }, { ...short }]), [3, 3.3, 3.6]);
-  assert.deepEqual(plan([{ ...short, clipIndex: 3 }, { ...short }, { durationSec: 1.4 }]), [3, 0, 1]);
+  // Only a voice that would not play at all takes a gap. The others stay put.
+  assert.deepEqual(plan([{ ...short, clipIndex: 3 }, { ...short }, { ...short }]), [3, 3.5, 0]);
+  assert.deepEqual(plan([{ ...short, clipIndex: 3 }, { ...short }, { durationSec: 1.4 }]), [3, 3.5, 0]);
   assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short }, { durationSec: 2.5 }]), [1, 2, 3]);
   // Scripted overflow never moves ahead of earlier dialogue, even when it is cut short.
   const lines = [{ durationSec: 0.1, clipIndex: 0 }, { ...short, clipIndex: 1 }];

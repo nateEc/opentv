@@ -131,24 +131,11 @@ export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], vid
     return tied.every(voice => starts.get(voice)! <= alone.get(voice)! + slack);
   })!;
   const byCut = sequenceVoices(ordered, cuts);
-  // Voices already in order keep their cuts unless one would start after the picture ends.
-  // A duration can include silence, so running over does not show that anything would be missed.
-  const settled = (voice: T) => ordered === voices ? byCut.get(voice)! < videoEnd
-    : byCut.get(voice)! + voice.durationSec - videoEnd <= Math.min(slack, voice.durationSec / 2);
-  if (voices.every(settled)) return byCut;
-
-  // Tied voices keep their cuts. The others take the next cut with room, or else the earliest gap.
-  function fillGaps(slots: number[]) {
-    const starts = new Map<T, number>();
+  // The remaining voices take the next cut with room, or else the earliest gap.
+  function fillGaps(starts: Map<T, number>, remaining: T[], slots: number[]) {
     let cursor = 0;
-    for (const voice of tied) {
-      const start = Math.max(cursor, cuts[voice.clipIndex!]);
-      starts.set(voice, start);
-      cursor = start + voice.durationSec;
-    }
-    cursor = 0;
     let next = 0;
-    for (const voice of free) {
+    for (const voice of remaining) {
       const busy = [...starts].map(([other, start]) => ({ start, end: start + other.durationSec }));
       const options = [...slots.slice(next), ...[cursor, ...busy.map(b => b.end)].sort((a, b) => a - b)];
       const chosen = options.findIndex(at => at >= cursor &&
@@ -161,8 +148,20 @@ export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], vid
     return starts;
   }
 
+  const canMove = !free.some(voice => voice.scripted);
+  if (ordered === voices) {
+    // Everything that would start before the picture ends stays put, even if it runs over: a duration can include silence.
+    const late = free.filter(voice => byCut.get(voice)! >= videoEnd);
+    if (!canMove || !late.length) return byCut;
+    return fillGaps(new Map([...byCut].filter(([voice]) => !late.includes(voice))), late, cuts);
+  }
+  if (voices.every(voice => byCut.get(voice)! + voice.durationSec - videoEnd <= Math.min(slack, voice.durationSec / 2))) return byCut;
+
   const plans = [sequenceVoices(ordered, cuts, 0)];
-  if (!free.some(voice => voice.scripted)) plans.push(fillGaps(cuts), fillGaps([]));
+  if (canMove) {
+    const spoken = sequenceVoices(tied, cuts, 0);
+    plans.push(fillGaps(new Map(spoken), free, cuts), fillGaps(new Map(spoken), free, []));
+  }
   plans.push(sequenceVoices(voices, cuts));
   // Saving part of the dialogue is no reason to lose more in total.
   const better = plans.filter(plan => lost(plan, tied) <= lost(byCut, tied) + 0.001 && lost(plan) < lost(byCut) - 0.001);
