@@ -207,6 +207,8 @@ test('voices keep their connection order unless another plan loses less of the r
   assert.deepEqual(plan([{ durationSec: 1.5 }, { ...short }]), [0, 1.5]);
   // Tied voices swap places to follow the cuts. Overflow dialogue still comes last.
   assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short, clipIndex: 0 }, { ...short }], 2), [1, 0, 1.5]);
+  // A voice between two swapped ones cannot take the later one's cut.
+  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short }, { ...short, clipIndex: 0 }]), [1, 2, 0]);
   // A voice that runs out of time follows the previous one directly, or takes an earlier gap.
   assert.deepEqual(plan([{ ...short, clipIndex: 3 }, { ...short }, { ...short }]), [3, 3.3, 3.6]);
   assert.deepEqual(plan([{ ...short, clipIndex: 3 }, { ...short }, { durationSec: 1.4 }]), [3, 0, 1]);
@@ -232,10 +234,10 @@ test('surplus sound effects follow connection order when tied voices are reorder
 });
 
 test('rendered template and ZIP copies keep captions and voices after shots are removed or reordered', async t => {
-  // A long standalone voice X fits after B in E22, only before it in E25, and nowhere in E30 and E31. In E32 it is overflow dialogue.
+  // A long standalone voice X fits after B in E22, only before it in E25, and nowhere in E30 and E31. In E32 to E34 it is overflow dialogue.
   for (const id of ['D2', 'D3', 'M-08a', 'M-08b', 'E15', 'E16', 'E18', 'E19', 'E20', 'E21', 'E22', 'E23', 'E24', 'E25', 'E26', 'E27',
-    'E28', 'E29', 'E30', 'E31', 'E32']) {
-    const { server, project, canvas, media } = await fixture(t, true, { E22: 1.5, E25: 2.4, E30: 3.2, E31: 3.2, E32: 0.6 }[id]);
+    'E28', 'E29', 'E30', 'E31', 'E32', 'E33', 'E34']) {
+    const { server, project, canvas, media } = await fixture(t, true, { E22: 1.5, E25: 2.4, E30: 3.2, E31: 3.2, E32: 0.6, E33: 0.6, E34: 1.1 }[id]);
     const { store, templateStore } = server;
     const row = stitchCases.find(r => r.id === id)!;
     const { doc, body } = stitchCase(row, canvas, media);

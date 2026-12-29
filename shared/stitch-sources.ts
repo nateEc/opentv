@@ -102,7 +102,8 @@ export function sequenceVoices<T extends Voice>(voices: T[], cuts: number[], min
   return starts;
 }
 
-// Voices tied to clips swap places so they follow the cuts. If recordings would be cut short,
+// Connection order stands unless it contradicts the cuts. Then tied voices claim their clips
+// first and the others follow. If recordings would be cut short,
 // use the plan that loses the smallest share of them, preferring plans that change less.
 // Scripted lines without a clip never move ahead of earlier dialogue.
 export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], videoEnd: number): Map<T, number> {
@@ -115,8 +116,8 @@ export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], vid
     return sum + (over > 0.05 ? Math.min(1, over / voice.durationSec) : 0);
   }, 0);
 
-  let slot = 0;
-  const ordered = voices.map(voice => isTied(voice) ? tied[slot++] : voice);
+  const inCutOrder = voices.filter(isTied).every((voice, i) => voice === tied[i]);
+  const ordered = inCutOrder ? voices : [...tied, ...free];
   const byCut = sequenceVoices(ordered, cuts);
   if (!tied.length || !lost(byCut)) return byCut;
 
