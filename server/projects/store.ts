@@ -252,6 +252,10 @@ export function sanitizeFilename(raw: string): string {
   return base || `asset-${Date.now()}`;
 }
 
+type CanvasPatch = Partial<Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'groups' | 'viewport' | 'consistencyLock'>>;
+// Save entity links with the canvas metadata, or alone when all sheets were reused (null patch).
+type CanvasMutation<T> = { patch: CanvasPatch | null; meta: T; entities?: ProjectMetadata['entities'] };
+
 export interface CreateProjectInput {
   id?: string;
   name: string;
@@ -632,7 +636,7 @@ export class ProjectStore {
   async updateProject(
     projectId: string,
     patch: Partial<Pick<ProjectMetadata, 'name' | 'description' | 'kind' | 'aspectRatio' | 'activeCanvasId' |
-      'coverAssetPath' | 'entities' | 'tags' | 'sourceTemplateId'>>,
+      'coverAssetPath' | 'entities' | 'tags' | 'sourceTemplateId'>> | ((project: ProjectMetadata) => Pick<ProjectMetadata, 'entities'>),
     options?: { onlyIfNoCover?: boolean },
   ): Promise<ProjectMetadata> {
     return this.withMetadataWrite(projectId, async () => {
@@ -640,7 +644,7 @@ export class ProjectStore {
       if (options?.onlyIfNoCover && project.coverAssetPath) return project;
       const updated: ProjectMetadata = {
         ...project,
-        ...patch,
+        ...(typeof patch === 'function' ? patch(project) : patch),
         archivedTakeUsage: project.archivedTakeUsage,
         totalCostUsd: project.totalCostUsd,
         videoOrders: project.videoOrders,
@@ -966,9 +970,7 @@ export class ProjectStore {
   async updateCanvas(
     projectId: string,
     canvasId: string,
-    patch: Partial<
-      Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'groups' | 'viewport' | 'consistencyLock'>
-    >,
+    patch: CanvasPatch,
     options?: CanvasWriteOptions,
   ): Promise<CanvasDocument> {
     return this.withProjectLock(projectId, () =>
@@ -1002,10 +1004,9 @@ export class ProjectStore {
   private async updateCanvasUnlocked(
     projectId: string,
     canvasId: string,
-    patch: Partial<
-      Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'groups' | 'viewport' | 'consistencyLock'>
-    >,
+    patch: CanvasPatch,
     options?: CanvasWriteOptions,
+    entities?: ProjectMetadata['entities'],
   ): Promise<CanvasDocument> {
     const project = await this.getProject(projectId);
     const ref = project.canvases.find((c) => c.id === canvasId);
@@ -1049,6 +1050,7 @@ export class ProjectStore {
 
     this.notifyWrite(project.id);
     if (patch.nodes) await this.archiveRemovedTakes(project, existing.nodes, updated.nodes);
+    if (entities) project.entities = entities;
     await this.saves.save(project, absPath, updated, () => options?.onCanvasCommit?.(updated));
 
     return updated;
@@ -1057,15 +1059,9 @@ export class ProjectStore {
   async mutateCanvas<T>(
     projectId: string,
     canvasId: string | undefined,
-    mutator: (canvas: CanvasDocument) => Promise<{
-      patch: Partial<Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'groups' | 'viewport' | 'consistencyLock'>>;
-      meta: T;
-    }> | {
-      patch: Partial<Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'groups' | 'viewport' | 'consistencyLock'>>;
-      meta: T;
-    },
+    mutator: (canvas: CanvasDocument) => Promise<CanvasMutation<T>> | CanvasMutation<T>,
     options?: CanvasWriteOptions,
-  ): Promise<{ canvas: CanvasDocument; meta: T }> {
+  ): Promise<{ canvas: CanvasDocument; meta: T; project?: ProjectMetadata }> {
     return this.withProjectLock(projectId, async () => {
       const canvas = await this.getCanvas(projectId, canvasId);
       if (options?.expectedRevision !== undefined) {
@@ -1075,17 +1071,21 @@ export class ProjectStore {
         }
       }
       const scope = { id: projectId, active: true, tail: Promise.resolve() };
-      const { patch, meta } = await this.canvasWrites.run(scope, async () => {
+      let project: ProjectMetadata | undefined;
+      const { patch, meta, entities } = await this.canvasWrites.run(scope, async () => {
         try {
-          return await mutator(canvas);
+          const result = await mutator(canvas);
+          if (!result.patch && result.entities) project = await this.updateProject(projectId, { entities: result.entities });
+          return result;
         } finally {
           // Detached callbacks must acquire their own lock after this scope closes.
           scope.active = false;
           await scope.tail;
         }
       });
-      const updated = await this.updateCanvasUnlocked(projectId, canvas.id, patch, options);
-      return { canvas: updated, meta };
+      if (!patch) return { canvas, meta, project };
+      const updated = await this.updateCanvasUnlocked(projectId, canvas.id, patch, options, entities);
+      return entities ? { canvas: updated, meta, project: await this.getProject(projectId) } : { canvas: updated, meta };
     });
   }
 

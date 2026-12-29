@@ -636,3 +636,69 @@ for (const guarded of [false, true]) {
     }
   });
 }
+
+for (const [first, pending] of [
+  [['Mira'], ['Mira']],
+  [['Mira', 'Sam'], ['Sam', 'Alex']],
+  [['Mira'], ['Alex']],
+]) {
+  test(`overlapping extraction of ${first} and ${pending} generates each character once`, async t => {
+    const { root, ids, store, providers, calls } = await setup(t);
+    await store.updateCanvas(...ids, { nodes: [], edges: [] });
+    const extract = (client: ProjectStore, names: string[], resolveNodeModelBinding?: ProviderGatewayLike['resolveNodeModelBinding']) =>
+      extractProjectEntities(client, {
+        ...providers, resolveNodeModelBinding,
+        async generateText() {
+          return { text: JSON.stringify(names.map(name => ({ name, id: 'c1' }))), model: 'text' };
+        },
+      }, ids[0], { text: names.join(', '), createCharacterNodes: true, createMaterialPresets: false });
+
+    const result = await extract(store, pending, async () => {
+      await extract(new ProjectStore(root), first);
+      return { model: 'portrait', providerId: 'fixture' };
+    });
+    const names = [...new Set([...first, ...pending])];
+    const reopened = new ProjectStore(root);
+    const check = async () => {
+      const entities = (await reopened.getProject(ids[0])).entities!;
+      const canvas = await reopened.getCanvas(...ids);
+      assert.equal(canvas.nodes.length, names.length);
+      assert.deepEqual(entities.map(e => e.name), names);
+      assert.equal(new Set(entities.map(e => e.id)).size, names.length);
+      assert.equal(entities[0].id, 'c1');
+      for (const [index, entity] of entities.entries()) {
+        const sheet = canvas.nodes.find(n => n.id === entity.refNodeId);
+        assert.ok(sheet && sheet.data.prompt?.includes(entity.name));
+        assert.deepEqual(sheet.position, { x: 100 + index * 320, y: -220 });
+      }
+      assert.equal(canvas.revision, result.canvas?.revision);
+    };
+    await check();
+    assert.equal(result.createdNodes.length, names.length - first.length);
+    for (const cast of [first, pending]) assert.deepEqual((await extract(reopened, cast)).createdNodes, []);
+    await check();
+    await new WorkflowExecutor(reopened, providers).runWorkflow(...ids, { all: true });
+    assert.equal(calls.length, names.length);
+    for (const name of names) assert.equal(calls.filter(prompt => prompt.includes(name)).length, 1);
+  });
+}
+
+test('a sheet deleted during extraction stays deleted until a project-only retry', async t => {
+  const { root, ids, store, providers } = await setup(t);
+  const options = { text: 'Mira and Sam', createCharacterNodes: true, createMaterialPresets: false };
+  const client = () => new ProjectStore(root, { hosted: true });
+  providers.generateText = async () => ({ text: '[{"name":"Mira"}]', model: 'text' });
+  const first = await extractProjectEntities(store, providers, ids[0], { ...options, text: 'Mira' });
+  providers.generateText = async () => ({ text: '[{"name":"Mira"},{"name":"Sam"}]', model: 'text' });
+  providers.resolveNodeModelBinding = async () => {
+    const canvas = await store.getCanvas(...ids);
+    await store.updateCanvas(...ids, { nodes: canvas.nodes.filter(n => n.id !== first.createdNodes[0].id) });
+    return { model: 'portrait', providerId: 'fixture' };
+  };
+  const result = await extractProjectEntities(client(), providers, ids[0], options);
+  assert.equal(result.entities[0].refNodeId, undefined);
+  assert.deepEqual(result.createdNodes.map(n => n.id), [result.entities[1].refNodeId]);
+  const retry = await extractProjectEntities(client(), { ...providers, resolveNodeModelBinding: undefined }, ids[0], options);
+  assert.equal(retry.createdNodes.length, 1);
+  assert.equal(retry.entities[0].refNodeId, retry.createdNodes[0].id);
+});

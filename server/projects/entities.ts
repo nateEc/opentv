@@ -248,102 +248,124 @@ ${sourceText}
   await reconcileSaveRevision();
   if (!extracted.length) return { entities: project.entities ?? [], project, canvas, createdNodes: [] };
 
-  // Merge with existing entities by name (preserving existing refAssetPath / refNodeId if present)
-  const merged = [...(project.entities ?? [])];
-  const usedIds = new Set(merged.map(e => e.id));
-  const characters: StoryEntity[] = [];
-  for (const ent of extracted) {
-    const idx = merged.findIndex(
-      (e) => e.name.toLowerCase() === ent.name.toLowerCase() && e.kind === ent.kind,
-    );
-    if (idx >= 0) {
-      merged[idx] = {
-        ...merged[idx],
-        ...ent,
-        id: merged[idx].id,
-        refAssetPath: merged[idx].refAssetPath,
-        refNodeId: merged[idx].refNodeId,
-      };
-    } else {
-      // Script providers can reuse a character ID across scripts or within one response.
-      while (usedIds.has(ent.id)) ent.id = `ent-${randomUUID().slice(0, 6)}`;
-      usedIds.add(ent.id);
-      merged.push(ent);
-    }
-    // Preserve earlier casts without creating sheets or presets for unrelated scripts.
-    if (ent.kind === 'character') characters.push(idx >= 0 ? merged[idx] : ent);
-  }
+  const cast = extracted.filter(e => e.kind === 'character');
+  const sheetCanvas = opts.createCharacterNodes && cast.length ? canvas : undefined;
+  const initialNodes = new Set(sheetCanvas?.nodes.map(n => n.id));
+  const names = sheetCanvas ? await store.creationNames(opts.locale) : undefined;
+  const charImgBinding = sheetCanvas ? await providers
+    .resolveNodeModelBinding?.({ nodeType: 'image', mode: 'text-to-image', aspectRatio: '16:9' })
+    .catch(() => undefined) : undefined;
 
-  const createdNodes: CanvasNode[] = [];
-  if (opts.createCharacterNodes && canvas && characters.length) {
-    const { views } = await store.creationNames(opts.locale);
-    const charImgBinding = await providers
-      .resolveNodeModelBinding?.({ nodeType: 'image', mode: 'text-to-image', aspectRatio: '16:9' })
-      .catch(() => undefined);
-    const sheetY = -220;
-    const spacing = 320;
-    let nextX = 100;
-    for (const { position } of canvas.nodes) {
-      if (position.y === sheetY) nextX = Math.max(nextX, position.x + spacing);
-    }
-    for (const char of characters) {
-      if (char.refNodeId && canvas.nodes.some((n) => n.id === char.refNodeId)) {
-        continue;
+  let complete = true;
+  const reconcile = (current: ProjectMetadata, latest?: CanvasDocument) => {
+    opts.signal?.throwIfAborted();
+    // Merge with existing entities by name (preserving existing refAssetPath / refNodeId if present)
+    const merged = [...(current.entities ?? [])];
+    const usedIds = new Set(merged.map(e => e.id));
+    const characters: StoryEntity[] = [];
+    for (const ent of extracted) {
+      const idx = merged.findIndex(
+        (e) => e.name.toLowerCase() === ent.name.toLowerCase() && e.kind === ent.kind,
+      );
+      if (idx >= 0) {
+        merged[idx] = {
+          ...merged[idx],
+          ...ent,
+          id: merged[idx].id,
+          refAssetPath: merged[idx].refAssetPath,
+          refNodeId: merged[idx].refNodeId,
+        };
+      } else {
+        // Script providers can reuse a character ID across scripts or within one response.
+        while (usedIds.has(ent.id)) ent.id = `ent-${randomUUID().slice(0, 6)}`;
+        usedIds.add(ent.id);
+        merged.push(ent);
       }
-      const nodeId = `char-${randomUUID().slice(0, 6)}`;
-      const node: CanvasNode = {
-        id: nodeId,
-        type: 'image',
-        position: { x: nextX, y: sheetY },
-        data: {
-          label: `${views} · ${char.name}`,
-          nodeType: 'image',
-          status: 'idle',
-          mode: 'text-to-image',
-          ...(charImgBinding?.model ? { model: charImgBinding.model } : {}),
-          ...(charImgBinding?.providerId ? { providerId: charImgBinding.providerId } : {}),
-          aspectRatio: '16:9',
-          ...(charImgBinding?.reconciledParams ?? {}),
-          prompt: `Character turnaround reference sheet (front view, side profile, back view) on clean neutral studio background, ${char.visualPrompt}, ultra detailed, consistent design`,
-        },
-      };
-      char.refNodeId = nodeId;
-      nextX += spacing;
-      createdNodes.push(node);
+      // Preserve earlier casts without creating sheets or presets for unrelated scripts.
+      if (ent.kind === 'character') characters.push(idx >= 0 ? merged[idx] : ent);
     }
 
-    if (createdNodes.length > 0) {
-      const canvasId = canvas.id;
-      for (let attempt = 0; ; attempt++) {
-        opts.signal?.throwIfAborted();
-        try {
-          // Studio may save edits during generation or model lookup. Append under the project lock.
-          const saved = await store.mutateCanvas(project.id, canvasId, current => {
-            opts.signal?.throwIfAborted();
-            return { patch: { nodes: [...current.nodes, ...createdNodes] }, meta: undefined };
-          }, { expectedRevision: saveRevision });
-          canvas = saved.canvas;
-          break;
-        } catch (err) {
-          if (attempt < 2 && saveRevision && err instanceof CanvasRevisionConflictError) {
-            await reconcileSaveRevision();
-            continue;
-          }
-          throw err;
+    const createdNodes: CanvasNode[] = [];
+    if (names && latest) {
+      const { views } = names;
+      const sheetY = -220;
+      const spacing = 320;
+      let nextX = 100;
+      for (const { position } of latest.nodes) {
+        if (position.y === sheetY) nextX = Math.max(nextX, position.x + spacing);
+      }
+      for (const char of characters) {
+        if (char.refNodeId && latest.nodes.some(n => n.id === char.refNodeId)) continue;
+        // Respect a deletion during model lookup. An explicit retry can rebuild the sheet.
+        if (char.refNodeId && initialNodes.has(char.refNodeId)) {
+          delete char.refNodeId;
+          complete = false;
+          continue;
         }
+        const nodeId = `char-${randomUUID().slice(0, 6)}`;
+        const node: CanvasNode = {
+          id: nodeId,
+          type: 'image',
+          position: { x: nextX, y: sheetY },
+          data: {
+            label: `${views} · ${char.name}`,
+            nodeType: 'image',
+            status: 'idle',
+            mode: 'text-to-image',
+            ...(charImgBinding?.model ? { model: charImgBinding.model } : {}),
+            ...(charImgBinding?.providerId ? { providerId: charImgBinding.providerId } : {}),
+            aspectRatio: '16:9',
+            ...(charImgBinding?.reconciledParams ?? {}),
+            prompt: `Character turnaround reference sheet (front view, side profile, back view) on clean neutral studio background, ${char.visualPrompt}, ultra detailed, consistent design`,
+          },
+        };
+        char.refNodeId = nodeId;
+        nextX += spacing;
+        createdNodes.push(node);
       }
-      emitEvent({
-        type: 'canvas:updated',
-        projectId: project.id,
-        canvasId: canvas.id,
-        payload: { canvas },
-      });
+    }
+    return { entities: merged, createdNodes };
+  };
+
+  let updatedProject: ProjectMetadata | undefined;
+  let createdNodes: CanvasNode[] = [];
+  if (sheetCanvas) {
+    for (let attempt = 0; ; attempt++) {
+      opts.signal?.throwIfAborted();
+      try {
+        const saved = await store.mutateCanvas(project.id, sheetCanvas.id, async latest => {
+          const { entities, createdNodes } = reconcile(await store.getProject(project.id), latest);
+          return {
+            patch: createdNodes.length ? { nodes: [...latest.nodes, ...createdNodes] } : null,
+            entities,
+            meta: createdNodes,
+          };
+        }, { expectedRevision: saveRevision });
+        canvas = saved.canvas;
+        createdNodes = saved.meta;
+        updatedProject = saved.project!;
+        break;
+      } catch (err) {
+        if (attempt < 2 && saveRevision && err instanceof CanvasRevisionConflictError) {
+          await reconcileSaveRevision();
+          continue;
+        }
+        throw err;
+      }
     }
   }
+  if (canvas && createdNodes.length) {
+    emitEvent({
+      type: 'canvas:updated',
+      projectId: project.id,
+      canvasId: canvas.id,
+      payload: { canvas },
+    });
+  }
 
-  if (hasLibrary && characters.length && opts.createMaterialPresets !== false) {
+  if (hasLibrary && cast.length && opts.createMaterialPresets !== false) {
     const existingMaterials = await store.listMaterials('character');
-    for (const ent of characters) {
+    for (const ent of cast) {
       const exists = existingMaterials.some(
         (m) => m.name.toLowerCase() === ent.name.toLowerCase(),
       );
@@ -368,10 +390,9 @@ ${sourceText}
   }
 
   opts.signal?.throwIfAborted();
-  const updatedProject = await store.updateProject(project.id, {
-    entities: merged,
-  });
-  if (receipt && modelSucceeded) {
+  updatedProject ??= await store.updateProject(project.id, current => ({ entities: reconcile(current).entities }));
+  const merged = updatedProject.entities!;
+  if (receipt && modelSucceeded && complete) {
     // A missing retry receipt must never turn a committed extraction into an error.
     await writeJsonAtomic(receipt, fingerprint(merged)).catch(() => undefined);
   }
