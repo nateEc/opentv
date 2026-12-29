@@ -251,6 +251,8 @@ ${sourceText}
   const cast = extracted.filter(e => e.kind === 'character');
   const sheetCanvas = opts.createCharacterNodes && cast.length ? canvas : undefined;
   const initialNodes = new Set(sheetCanvas?.nodes.map(n => n.id));
+  const initialSheets = new Map(project.entities?.flatMap(e =>
+    e.kind === 'character' && e.refNodeId && initialNodes.has(e.refNodeId) ? [[e.name.toLowerCase(), e.refNodeId]] : []));
   const names = sheetCanvas ? await store.creationNames(opts.locale) : undefined;
   const charImgBinding = sheetCanvas ? await providers
     .resolveNodeModelBinding?.({ nodeType: 'image', mode: 'text-to-image', aspectRatio: '16:9' })
@@ -295,10 +297,16 @@ ${sourceText}
         if (position.y === sheetY) nextX = Math.max(nextX, position.x + spacing);
       }
       for (const char of characters) {
-        if (char.refNodeId && latest.nodes.some(n => n.id === char.refNodeId)) continue;
+        // Another canvas may have claimed the reference meanwhile. This canvas keeps the sheet it already had.
+        const initialSheet = initialSheets.get(char.name.toLowerCase());
+        const sheet = latest.nodes.find(n => n.id === char.refNodeId) ?? latest.nodes.find(n => n.id === initialSheet);
+        if (sheet) {
+          char.refNodeId = sheet.id;
+          continue;
+        }
         // Respect a deletion during model lookup. An explicit retry can rebuild the sheet.
-        if (char.refNodeId && initialNodes.has(char.refNodeId)) {
-          delete char.refNodeId;
+        if (initialSheet) {
+          if (char.refNodeId === initialSheet) delete char.refNodeId;
           complete = false;
           continue;
         }

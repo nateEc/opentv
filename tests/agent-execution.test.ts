@@ -702,3 +702,33 @@ test('a sheet deleted during extraction stays deleted until a project-only retry
   assert.equal(retry.createdNodes.length, 1);
   assert.equal(retry.entities[0].refNodeId, retry.createdNodes[0].id);
 });
+
+for (const deleted of [false, true]) {
+  test(`overlapping extraction on another canvas ${deleted ? 'does not restore a deleted sheet' : 'keeps the sheet a canvas already has'}`, async t => {
+    const { root, ids, store, providers, calls } = await setup(t);
+    await store.updateCanvas(...ids, { nodes: [], edges: [] });
+    const other = await store.createCanvas(ids[0], { name: 'Other', activate: false });
+    providers.generateText = async () => ({ text: '[{"name":"Mira"}]', model: 'text' });
+    const extract = (canvasId: string, resolveNodeModelBinding?: ProviderGatewayLike['resolveNodeModelBinding']) =>
+      extractProjectEntities(new ProjectStore(root), { ...providers, resolveNodeModelBinding }, ids[0],
+        { text: 'Mira', canvasId, createCharacterNodes: true, createMaterialPresets: false });
+    const [sheet] = (await extract(ids[1])).createdNodes;
+
+    const result = await extract(ids[1], async () => {
+      assert.equal((await extract(other.id)).createdNodes.length, 1);
+      if (deleted) await store.updateCanvas(...ids, { nodes: [] });
+      return { model: 'portrait', providerId: 'fixture' };
+    });
+    assert.deepEqual(result.createdNodes, []);
+    const { nodes } = await store.getCanvas(...ids);
+    const copy = (await store.getCanvas(ids[0], other.id)).nodes[0];
+    const [mira] = (await store.getProject(ids[0])).entities!;
+    assert.deepEqual(nodes.map(n => n.id), deleted ? [] : [sheet.id]);
+    assert.equal(mira.refNodeId, deleted ? copy.id : sheet.id);
+    if (deleted) return;
+
+    assert.deepEqual((await extract(ids[1])).createdNodes, []);
+    await new WorkflowExecutor(new ProjectStore(root), providers).runWorkflow(...ids, { all: true });
+    assert.equal(calls.length, 1);
+  });
+}
