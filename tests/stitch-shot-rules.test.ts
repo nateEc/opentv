@@ -210,6 +210,10 @@ test('voices keep their connection order unless another plan loses less of the r
   // Opening narration that fits stays first.
   assert.deepEqual(plan([{ durationSec: 0.84 }, { ...short, clipIndex: 2 }, { ...short, clipIndex: 1 }]), [0, 2, 1]);
   assert.deepEqual(plan([{ ...short }, { ...short, clipIndex: 2 }, { ...short }, { ...short, clipIndex: 1 }]), [0, 2, 3, 1]);
+  // Encoder padding does not count as a conflict, and only the opening voice that conflicts moves.
+  const swappedLines = [{ ...short, clipIndex: 2 }, { ...short, clipIndex: 1 }];
+  assert.deepEqual(plan([{ durationSec: 1.019 }, ...swappedLines]), [0, 2, 1.019]);
+  assert.deepEqual(plan([{ durationSec: 0.8 }, { durationSec: 0.8 }, ...swappedLines]), [0, 3, 2, 1]);
   // A voice between two swapped ones cannot take the later one's cut.
   assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short }, { ...short, clipIndex: 0 }]), [1, 2, 0]);
   // A voice that runs out of time follows the previous one directly, or takes an earlier gap.
@@ -241,8 +245,8 @@ test('rendered template and ZIP copies keep captions and voices after shots are 
   // The standalone voice X fits after B in E22. In E25, E30, E31 and E35 to E37 it is too long, but B keeps its cut. In E32 to E34 it is overflow dialogue.
   for (const id of ['D2', 'D3', 'M-08a', 'M-08b', 'E15', 'E16', 'E18', 'E19', 'E20', 'E21', 'E22', 'E23', 'E24', 'E25', 'E26', 'E27',
     'E28', 'E29', 'E30', 'E31', 'E32', 'E33', 'E34', 'E35', 'E36', 'E37',
-    'E38', 'E39']) {
-    const { server, project, canvas, media } = await fixture(t, true, { E22: 1.5, E25: 2.4, E30: 3.2, E31: 3.2, E32: 0.6, E33: 0.6, E34: 1.1, E35: 2.8, E36: 2.15, E37: 2.72, E38: 0.84, E39: 0.56 }[id]);
+    'E38', 'E39', 'E40']) {
+    const { server, project, canvas, media } = await fixture(t, true, { E22: 1.5, E25: 2.4, E30: 3.2, E31: 3.2, E32: 0.6, E33: 0.6, E34: 1.1, E35: 2.8, E36: 2.15, E37: 2.72, E38: 0.84, E39: 0.56, E40: 1.02 }[id]);
     const { store, templateStore } = server;
     const row = stitchCases.find(r => r.id === id)!;
     const { doc, body } = stitchCase(row, canvas, media);

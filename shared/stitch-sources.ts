@@ -116,17 +116,20 @@ export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], vid
     return sum + (over > 0.05 ? Math.min(1, over / voice.durationSec) : 0);
   }, 0);
 
+  if (!tied.length) return sequenceVoices(voices, cuts);
   let slot = 0;
   const swapped = voices.map(voice => isTied(voice) ? tied[slot++] : voice);
-  const opening = voices.slice(0, voices.findIndex(isTied));
   const alone = sequenceVoices(tied, cuts);
-  const ordered = swapped.every((voice, i) => voice === voices[i]) ? voices
-    : [swapped, [...opening, ...tied, ...free.slice(opening.length)]].find(order => {
-      const starts = sequenceVoices(order, cuts);
-      return tied.every(voice => starts.get(voice)! <= alone.get(voice)!);
-    }) ?? [...tied, ...free];
+  const leading = voices.findIndex(isTied);
+  // Keep as many opening voices in front as the dialogue allows. Encoder padding may add a few hundredths of a second.
+  const behind = Array.from({ length: leading + 1 }, (_, i) => leading - i)
+    .map(kept => [...free.slice(0, kept), ...tied, ...free.slice(kept)]);
+  const ordered = swapped.every((voice, i) => voice === voices[i]) ? voices : [swapped, ...behind].find(order => {
+    const starts = sequenceVoices(order, cuts);
+    return tied.every(voice => starts.get(voice)! <= alone.get(voice)! + 0.1);
+  })!;
   const byCut = sequenceVoices(ordered, cuts);
-  if (!tied.length || !lost(byCut)) return byCut;
+  if (!lost(byCut)) return byCut;
 
   // Tied voices keep their cuts. The others take the next cut with room, or else the earliest gap.
   function fillGaps(slots: number[]) {
