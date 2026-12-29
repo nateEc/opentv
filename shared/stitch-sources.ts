@@ -131,7 +131,11 @@ export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], vid
     return tied.every(voice => starts.get(voice)! <= alone.get(voice)! + slack);
   })!;
   const byCut = sequenceVoices(ordered, cuts);
-  if (voices.every(voice => byCut.get(voice)! + voice.durationSec - videoEnd <= Math.min(slack, voice.durationSec / 2))) return byCut;
+  // Voices already in order keep their cuts unless one would start after the picture ends.
+  // A duration can include silence, so running over does not show that anything would be missed.
+  const settled = (voice: T) => ordered === voices ? byCut.get(voice)! < videoEnd
+    : byCut.get(voice)! + voice.durationSec - videoEnd <= Math.min(slack, voice.durationSec / 2);
+  if (voices.every(settled)) return byCut;
 
   // Tied voices keep their cuts. The others take the next cut with room, or else the earliest gap.
   function fillGaps(slots: number[]) {
@@ -158,13 +162,7 @@ export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], vid
   }
 
   const plans = [sequenceVoices(ordered, cuts, 0)];
-  // Voices already in order may trade places only to save one that would start after the picture ends.
-  // A duration can include silence, so it does not show how much of a voice would be missed.
-  const settled = ordered === voices && voices.every(voice => byCut.get(voice)! < videoEnd);
-  if (!free.some(voice => voice.scripted)) {
-    plans.push(...[fillGaps(cuts), fillGaps([])].filter(starts =>
-      !settled || voices.every((voice, i) => !i || starts.get(voices[i - 1])! <= starts.get(voice)!)));
-  }
+  if (!free.some(voice => voice.scripted)) plans.push(fillGaps(cuts), fillGaps([]));
   plans.push(sequenceVoices(voices, cuts));
   // Saving part of the dialogue is no reason to lose more in total.
   const better = plans.filter(plan => lost(plan, tied) <= lost(byCut, tied) + 0.001 && lost(plan) < lost(byCut) - 0.001);
