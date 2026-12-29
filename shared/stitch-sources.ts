@@ -102,8 +102,8 @@ export function sequenceVoices<T extends Voice>(voices: T[], cuts: number[], min
   return starts;
 }
 
-// Connection order stands unless it contradicts the cuts. Then tied voices claim their clips
-// first and the others follow. If recordings would be cut short, use the plan that loses the
+// Connection order stands, except that tied voices swap places to follow the cuts. If another voice
+// then pushes one off its cut, that voice follows them. If recordings would be cut short, use the plan that loses the
 // smallest share of tied voices, then of all voices, preferring plans that change less.
 // No plan delays a tied voice to fit others, or moves scripted overflow ahead of earlier dialogue.
 export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], videoEnd: number): Map<T, number> {
@@ -116,8 +116,15 @@ export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], vid
     return sum + (over > 0.05 ? Math.min(1, over / voice.durationSec) : 0);
   }, 0);
 
-  const inCutOrder = voices.filter(isTied).every((voice, i) => voice === tied[i]);
-  const ordered = inCutOrder ? voices : [...tied, ...free];
+  let slot = 0;
+  const swapped = voices.map(voice => isTied(voice) ? tied[slot++] : voice);
+  const opening = voices.slice(0, voices.findIndex(isTied));
+  const alone = sequenceVoices(tied, cuts);
+  const ordered = swapped.every((voice, i) => voice === voices[i]) ? voices
+    : [swapped, [...opening, ...tied, ...free.slice(opening.length)]].find(order => {
+      const starts = sequenceVoices(order, cuts);
+      return tied.every(voice => starts.get(voice)! <= alone.get(voice)!);
+    }) ?? [...tied, ...free];
   const byCut = sequenceVoices(ordered, cuts);
   if (!tied.length || !lost(byCut)) return byCut;
 
