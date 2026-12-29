@@ -103,15 +103,15 @@ export function sequenceVoices<T extends Voice>(voices: T[], cuts: number[], min
 }
 
 // Connection order stands unless it contradicts the cuts. Then tied voices claim their clips
-// first and the others follow. If recordings would be cut short,
-// use the plan that loses the smallest share of them, preferring plans that change less.
+// first and the others follow. If recordings would be cut short, use the plan that loses the
+// smallest share of tied voices, then of all voices, preferring plans that change less.
 // Scripted lines without a clip never move ahead of earlier dialogue.
 export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], videoEnd: number): Map<T, number> {
   const isTied = (voice: T) => voice.clipIndex !== undefined && cuts[voice.clipIndex] !== undefined;
   const tied = voices.filter(isTied).sort((a, b) => a.clipIndex! - b.clipIndex!);
   const free = voices.filter(voice => !isTied(voice));
   // Compare shares, so a short line counts as much as a long narration. Ignore an inaudible tail.
-  const lost = (starts: Map<T, number>) => voices.reduce((sum, voice) => {
+  const lost = (starts: Map<T, number>, among = voices) => among.reduce((sum, voice) => {
     const over = starts.get(voice)! + voice.durationSec - videoEnd;
     return sum + (over > 0.05 ? Math.min(1, over / voice.durationSec) : 0);
   }, 0);
@@ -164,7 +164,10 @@ export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], vid
   const plans = [byCut, sequenceVoices(ordered, cuts, 0)];
   if (!free.some(voice => voice.scripted)) plans.push(fillGaps(cuts), fillGaps([]), interleave());
   plans.push(sequenceVoices(voices, cuts));
-  return plans.reduce((best, plan) => lost(plan) < lost(best) - 0.001 ? plan : best);
+  return plans.reduce((best, plan) => {
+    const gain = lost(best, tied) - lost(plan, tied);
+    return gain > 0.001 || (gain > -0.001 && lost(best) - lost(plan) > 0.001) ? plan : best;
+  });
 }
 
 function planShotAudio(
