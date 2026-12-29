@@ -103,17 +103,19 @@ export function sequenceVoices<T extends Voice>(voices: T[], cuts: number[], min
 }
 
 // Connection order stands, except that tied voices swap places to follow the cuts. If another voice
-// then pushes one off its cut, that voice follows them. If recordings would be cut short, use the plan that loses the
-// smallest share of tied voices, then of all voices, preferring plans that change less.
+// then pushes one off its cut, that voice follows them. If recordings would be cut short, use the plan
+// that loses the smallest share of tied voices, then of all voices, preferring plans that change less.
 // No plan delays a tied voice to fit others, or moves scripted overflow ahead of earlier dialogue.
 export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], videoEnd: number): Map<T, number> {
   const isTied = (voice: T) => voice.clipIndex !== undefined && cuts[voice.clipIndex] !== undefined;
   const tied = voices.filter(isTied).sort((a, b) => a.clipIndex! - b.clipIndex!);
   const free = voices.filter(voice => !isTied(voice));
-  // Compare shares, so a short line counts as much as a long narration. Ignore an inaudible tail.
+  // Encoders pad recordings by a few hundredths of a second, which adds up over consecutive voices.
+  const slack = 0.1;
+  // Compare shares, so a short line counts as much as a long narration.
   const lost = (starts: Map<T, number>, among = voices) => among.reduce((sum, voice) => {
     const over = starts.get(voice)! + voice.durationSec - videoEnd;
-    return sum + (over > 0.05 ? Math.min(1, over / voice.durationSec) : 0);
+    return sum + Math.min(1, Math.max(0, over) / voice.durationSec);
   }, 0);
 
   if (!tied.length) return sequenceVoices(voices, cuts);
@@ -121,15 +123,15 @@ export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], vid
   const swapped = voices.map(voice => isTied(voice) ? tied[slot++] : voice);
   const alone = sequenceVoices(tied, cuts);
   const leading = voices.findIndex(isTied);
-  // Keep as many opening voices in front as the dialogue allows. Encoder padding may add a few hundredths of a second.
+  // Keep as many opening voices in front as the dialogue allows.
   const behind = Array.from({ length: leading + 1 }, (_, i) => leading - i)
     .map(kept => [...free.slice(0, kept), ...tied, ...free.slice(kept)]);
   const ordered = swapped.every((voice, i) => voice === voices[i]) ? voices : [swapped, ...behind].find(order => {
     const starts = sequenceVoices(order, cuts);
-    return tied.every(voice => starts.get(voice)! <= alone.get(voice)! + 0.1);
+    return tied.every(voice => starts.get(voice)! <= alone.get(voice)! + slack);
   })!;
   const byCut = sequenceVoices(ordered, cuts);
-  if (!lost(byCut)) return byCut;
+  if (voices.every(voice => byCut.get(voice)! + voice.durationSec <= videoEnd + slack)) return byCut;
 
   // Tied voices keep their cuts. The others take the next cut with room, or else the earliest gap.
   function fillGaps(slots: number[]) {
@@ -155,10 +157,12 @@ export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], vid
     return starts;
   }
 
-  const plans = [byCut, sequenceVoices(ordered, cuts, 0)];
+  const plans = [sequenceVoices(ordered, cuts, 0)];
   if (!free.some(voice => voice.scripted)) plans.push(fillGaps(cuts), fillGaps([]));
   plans.push(sequenceVoices(voices, cuts));
-  return plans.reduce((best, plan) => {
+  // Saving part of the dialogue is no reason to lose more in total.
+  const better = plans.filter(plan => lost(plan, tied) <= lost(byCut, tied) + 0.001 && lost(plan) < lost(byCut) - 0.001);
+  return [byCut, ...better].reduce((best, plan) => {
     const gain = lost(best, tied) - lost(plan, tied);
     return gain > 0.001 || (gain > -0.001 && lost(best) - lost(plan) > 0.001) ? plan : best;
   });
