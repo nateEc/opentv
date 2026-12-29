@@ -215,16 +215,17 @@ test('voices keep their connection order unless another plan loses less of the r
   assert.deepEqual(plan([{ ...padded }, { ...padded, clipIndex: 1 }, { ...padded, clipIndex: 2 }], 3), [0, 1.019, 2.038]);
   assert.deepEqual(plan([{ durationSec: 1.2 }, { ...padded, clipIndex: 1 }, { ...padded, clipIndex: 2 }], 3), [0, 1.2, 2.219]);
   assert.deepEqual(plan([{ durationSec: 0.504 }, { durationSec: 0.504, clipIndex: 1 }, { durationSec: 0.65, clipIndex: 3 }, { durationSec: 0.504 }]), [0, 1, 3, 3.65]);
+  assert.deepEqual(plan([{ durationSec: 0.5 }, { durationSec: 0.8, clipIndex: 1 }, { durationSec: 0.84, clipIndex: 3 }, { durationSec: 1.5 }]), [0, 1, 3, 3.84]);
   // Encoder padding does not count as a conflict, and only the opening voice that conflicts moves.
   const swappedLines = [{ ...short, clipIndex: 2 }, { ...short, clipIndex: 1 }];
   assert.deepEqual(plan([{ durationSec: 1.019 }, ...swappedLines]), [0, 2, 1.019]);
   assert.deepEqual(plan([{ durationSec: 0.8 }, { durationSec: 0.8 }, ...swappedLines]), [0, 3, 2, 1]);
   // A voice between two swapped ones cannot take the later one's cut.
   assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short }, { ...short, clipIndex: 0 }]), [1, 2, 0]);
-  // A voice that runs out of time follows the previous one directly, or takes an earlier gap.
+  // A voice that runs out of time follows the previous one directly. It takes an earlier gap only if it would not play at all.
   assert.deepEqual(plan([{ ...short, clipIndex: 3 }, { ...short }, { ...short }]), [3, 3.3, 3.6]);
   assert.deepEqual(plan([{ ...short, clipIndex: 3 }, { ...short }, { durationSec: 1.4 }]), [3, 0, 1]);
-  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short }, { durationSec: 2.5 }]), [1, 0, 1.3]);
+  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short }, { durationSec: 2.5 }]), [1, 2, 3]);
   // Scripted overflow never moves ahead of earlier dialogue, even when it is cut short.
   const lines = [{ durationSec: 0.1, clipIndex: 0 }, { ...short, clipIndex: 1 }];
   assert.deepEqual(plan([...lines, { durationSec: 0.8 }], 2), [0, 1, 1.3]);
@@ -252,7 +253,7 @@ test('rendered template and ZIP copies keep captions and voices after shots are 
   for (const id of ['D2', 'D3', 'M-08a', 'M-08b', 'E15', 'E16', 'E18', 'E19', 'E20', 'E21', 'E22', 'E23', 'E24', 'E25', 'E26', 'E27',
     'E28', 'E29', 'E30', 'E31', 'E32', 'E33', 'E34', 'E35', 'E36', 'E37',
     'E38', 'E39', 'E40', 'E41', 'E42']) {
-    const { server, project, canvas, media } = await fixture(t, true, { E22: 1.5, E25: 2.4, E30: 3.2, E31: 3.2, E32: 0.6, E33: 0.6, E34: 1.1, E35: 2.8, E36: 2.15, E37: 2.72, E38: 0.84, E39: 0.56, E40: 1.02, E41: 1.02, E42: 0.65 }[id]);
+    const { server, project, canvas, media } = await fixture(t, true, { E22: 1.5, E25: 2.4, E30: 3.2, E31: 3.2, E32: 0.6, E33: 0.6, E34: 1.1, E35: 2.8, E36: 2.15, E37: 2.72, E38: 0.84, E39: 0.56, E40: 1.02, E41: 1.02, E42: 1.5 }[id]);
     const { store, templateStore } = server;
     const row = stitchCases.find(r => r.id === id)!;
     const { doc, body } = stitchCase(row, canvas, media);

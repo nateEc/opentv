@@ -131,9 +131,7 @@ export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], vid
     return tied.every(voice => starts.get(voice)! <= alone.get(voice)! + slack);
   })!;
   const byCut = sequenceVoices(ordered, cuts);
-  const fits = (starts: Map<T, number>, over: number) => voices.every(voice =>
-    starts.get(voice)! + voice.durationSec - videoEnd <= Math.min(over, voice.durationSec / 2));
-  if (fits(byCut, slack)) return byCut;
+  if (voices.every(voice => byCut.get(voice)! + voice.durationSec - videoEnd <= Math.min(slack, voice.durationSec / 2))) return byCut;
 
   // Tied voices keep their cuts. The others take the next cut with room, or else the earliest gap.
   function fillGaps(slots: number[]) {
@@ -159,10 +157,10 @@ export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], vid
     return starts;
   }
 
-  const compact = sequenceVoices(ordered, cuts, 0);
-  const plans = [compact];
-  // Voices already in order may trade places only when one would still lose half its length or half a second.
-  const settled = ordered === voices && fits(compact, 0.5);
+  const plans = [sequenceVoices(ordered, cuts, 0)];
+  // Voices already in order may trade places only to save one that would start after the picture ends.
+  // A duration can include silence, so it does not show how much of a voice would be missed.
+  const settled = ordered === voices && voices.every(voice => byCut.get(voice)! < videoEnd);
   if (!free.some(voice => voice.scripted)) {
     plans.push(...[fillGaps(cuts), fillGaps([])].filter(starts =>
       !settled || voices.every((voice, i) => !i || starts.get(voices[i - 1])! <= starts.get(voice)!)));
