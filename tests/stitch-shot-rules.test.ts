@@ -230,6 +230,10 @@ test('voices keep their connection order, and only those that would not play mov
   const movie = [...Array.from({ length: 6 }, () => ({ ...short })), { ...short, clipIndex: 7 }, { ...short, clipIndex: 6 }, { durationSec: 1.02 }];
   const placed = scheduleVoices(movie, nine, 9);
   assert.deepEqual(movie.map(voice => placed.get(voice)), [0, 1, 2, 3, 4, 5, 7, 6, 8]);
+  // Dialogue waits for opening narration that has no other place, instead of cutting it off.
+  for (const durationSec of [1.1, 1.12]) {
+    assert.deepEqual(plan([{ durationSec }, { ...short, clipIndex: 2 }, { ...short, clipIndex: 1 }], 3), [0, 2, durationSec]);
+  }
   // A voice between two swapped ones cannot take the later one's cut.
   assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short }, { ...short, clipIndex: 0 }]), [1, 2, 0]);
   // Only a voice that would not play at all takes a gap. The others stay put.
@@ -248,14 +252,14 @@ test('voices keep their connection order, and only those that would not play mov
 });
 
 test('surplus sound effects follow connection order when tied voices are reordered', async () => {
-  const clips = [{ path: 'a.mp4', durationSec: 1 }, { path: 'b.mp4', durationSec: 1 }];
+  const clips = [{ path: 'a.mp4', durationSec: 2.95 }, { path: 'b.mp4', durationSec: 3 }];
   const tracks = await alignSequentialAudioTracks(clips, [
     { path: 'missing-b.wav', role: 'voiceover', clipIndex: 1 },
     ...['1', '2', '3'].map(name => ({ path: name + '.wav', role: 'sfx' as const })),
     { path: 'missing-a.wav', role: 'voiceover', clipIndex: 0 },
   ]);
   // Unreadable voices count as three seconds, so the third effect waits for the first connected voice.
-  assert.deepEqual(tracks.map(track => track.startSec), [3, 0, 1, 4, 0]);
+  assert.deepEqual(tracks.map(track => track.startSec), [3, 0, 2.95, 5.95, 0]);
 });
 
 test('rendered template and ZIP copies keep captions and voices after shots are removed or reordered', async t => {

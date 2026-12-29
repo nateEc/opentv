@@ -106,6 +106,7 @@ export function sequenceVoices<T extends Voice>(voices: T[], cuts: number[], min
 // A standalone voice stays where it was, even if it runs over, because a duration can include silence.
 // It moves only if dialogue now needs its place or if it would not play at all: to the next cut with
 // room, or else the earliest gap. Scripted overflow goes after all dialogue instead.
+// No voice is cut shorter, and no dialogue starts later, than in connection order.
 export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], videoEnd: number): Map<T, number> {
   const isTied = (voice: T) => voice.clipIndex !== undefined && cuts[voice.clipIndex] !== undefined;
   const connected = sequenceVoices(voices, cuts);
@@ -144,16 +145,14 @@ export function scheduleVoices<T extends Voice>(voices: T[], cuts: number[], vid
     cursor = options[chosen] + voice.durationSec;
   }
 
-  // Without room for everything, moving voices is only worth it if it saves dialogue. Compare shares,
-  // so a short line counts as much as a long one.
+  // Compared with connection order, no voice may lose more of its end and no dialogue may start later.
+  // Otherwise let dialogue wait for the narration before it, or else change nothing.
   const overrun = (voice: T, plan: Map<T, number>) => Math.max(0, plan.get(voice)! + voice.durationSec - videoEnd);
-  const lost = (plan: Map<T, number>) => tied.reduce((sum, voice) => {
-    const over = overrun(voice, plan);
-    return sum + (over > slack ? Math.min(1, over / voice.durationSec) : 0);
-  }, 0);
-  const saved = lost(connected) - lost(starts);
-  const cutShort = free.some(voice => overrun(voice, starts) > overrun(voice, connected) + slack);
-  return saved < 0 || (saved === 0 && cutShort) ? connected : starts;
+  let slot = 0;
+  const waiting = sequenceVoices(voices.map(voice => isTied(voice) ? tied[slot++] : voice), cuts);
+  return [starts, waiting].find(plan =>
+    tied.every(voice => plan.get(voice)! <= connected.get(voice)! + slack) &&
+    voices.every(voice => overrun(voice, plan) <= overrun(voice, connected) + slack)) ?? connected;
 }
 
 function planShotAudio(
