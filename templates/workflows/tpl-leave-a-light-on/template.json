@@ -90,6 +90,7 @@
         "scriptShots": [
           {
             "id": "en-line",
+            "subtitleSource": "dialogue",
             "index": 1,
             "title": "EN · Homeward",
             "scene": "A single message home.",
@@ -161,6 +162,7 @@
         "scriptShots": [
           {
             "id": "ja-line",
+            "subtitleSource": "dialogue",
             "index": 1,
             "title": "JA · Homeward",
             "scene": "A single message home.",
@@ -232,6 +234,7 @@
         "scriptShots": [
           {
             "id": "ko-line",
+            "subtitleSource": "dialogue",
             "index": 1,
             "title": "KO · Homeward",
             "scene": "A single message home.",
@@ -303,6 +306,7 @@
         "scriptShots": [
           {
             "id": "es-line",
+            "subtitleSource": "dialogue",
             "index": 1,
             "title": "ES · Homeward",
             "scene": "A single message home.",

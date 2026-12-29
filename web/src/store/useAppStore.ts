@@ -19,10 +19,14 @@ import type { Preferences } from './preferences';
 import { createUiPreferencesSync } from './uiPreferencesSync';
 import { createStore, useStore, type StoreApi } from 'zustand';
 import { hasConnectionContent, markConnectionChanges, reconnectScriptShots } from './canvasRegeneration';
+import { completeGroups, includesWholeGroup, normalizeGroups } from '@shared/canvas-groups';
+import type { GroupPlacement, Measurements } from '@shared/group-placement';
 import { canvasPersistence, matchesSavedCanvas } from './canvasPersistence';
-import { recoveryFields, type CanvasDraft, type DraftKey } from './canvasDrafts';
+import type { CanvasDraft, DraftKey } from './canvasDrafts';
 import { watchCanvasCache, withoutCanvases } from './canvasCache';
-import { rememberCanvasBase } from './canvasBase';
+import { canvasUpdate, nodeSelectionChange, rememberCanvasBase } from './canvasBase';
+import { groupHistory, historyEdit, remainingHistory, type CanvasHistorySnapshot } from './canvasHistory';
+import type { replayHistory } from './reconcileCanvas';
 import { canvasSaves as standaloneSaves, createCanvasSaves } from './canvasSaves';
 import {
   isSessionSnapshotStale,
@@ -52,7 +56,7 @@ import {
   getNodeInputPorts,
   getNodeOutputPorts,
   reconcileEdgesForNodeMode,
-  resolveConnectionPlan,
+  resolveConnectionPlan, withStoryIdea,
 } from '@shared/canvas-ports';
 import { initialModels } from '../platform/initialModels';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
@@ -188,11 +192,7 @@ export function normalizeSettingsSection(section?: string): SettingsSection {
   }
 }
 
-export interface CanvasHistorySnapshot {
-  fields?: Pick<CanvasDocument, 'name' | 'viewport' | 'consistencyLock'>;
-  nodes: CanvasNode[];
-  edges: CanvasEdge[];
-}
+export type { CanvasHistorySnapshot } from './canvasHistory';
 
 export function agentDraftKey(projectId?: string | null, canvasId?: string, sessionId?: string) {
   return JSON.stringify([projectId, canvasId, sessionId]);
@@ -211,7 +211,7 @@ export type ModalState =
   | { kind: 'link-folder' }
   | { kind: 'missing-assets'; items: MissingArchiveAsset[] }
   | { kind: 'sculta-3d'; initialAssetPath?: string }
-  | { kind: 'director-3d'; nodeId: string }
+  | { kind: 'director-3d' | 'expand-image'; nodeId: string }
   | { kind: 'video-editor'; nodeId: string; initialTimeline?: CanvasNodeData['editorTimeline'] }
   | { kind: 'provider-setup'; pendingAction?: ProviderSetupPendingAction };
 
@@ -296,7 +296,7 @@ const STALE_TRIGGER_KEYS: ReadonlyArray<keyof CanvasNodeData> = [
   'audioTrackKind',
   'seed',
   'presets',
-  'inputAssets', 'imageMask', 'referenceLinks',
+  'inputAssets', 'imageMask', 'imageExpand', 'referenceLinks',
   'scriptShots',
   'outputAssets',
   'outputText',
@@ -747,7 +747,7 @@ export function confirmCanvasLeave() {
 export interface AppState extends ConfirmationState {
   canvasSaves: ReturnType<typeof createCanvasSaves>;
   confirmCanvasLeave: () => Promise<boolean>;
-  restoreCanvasDraft: (key: DraftKey, draft: CanvasDraft, expected: CanvasDocument) => boolean;
+  restoreCanvasDraft: (key: DraftKey, draft: CanvasDraft, expected: CanvasDocument, confirmGroupConflict?: () => boolean) => boolean;
   uiEvents: EventTarget;
   preferences: Preferences;
   theme: ThemeMode;
@@ -771,14 +771,18 @@ export interface AppState extends ConfirmationState {
   activeProjectId: string | null;
   activeCanvasId: string | null;
   canvases: Record<string, CanvasDocument>;
+  // Frame selection retains member IDs for clipboard/delete, but has no primary node.
+  groupSelection: boolean;
+  canvasMeasurements?: Measurements;
   selectedNodeId: string | null;
   selectedNodeIds: string[];
   selectedEdgeIds: string[];
-  clipboard: { nodes: CanvasNode[]; edges: CanvasEdge[] } | null;
+  clipboard: { nodes: CanvasNode[]; edges: CanvasEdge[]; groups?: CanvasDocument['groups'] } | null;
   minimapVisible: boolean;
 
   projectAssets: Record<string, AssetItem[]>;
   canvasMediaHealth: Record<string, MediaHealthMap>;
+  cachedTemplateVideos?: Record<string, ReadonlySet<string>>;
   allAssets: AssetItem[];
   userPresets: MaterialPreset[];
 
@@ -811,6 +815,7 @@ export interface AppState extends ConfirmationState {
   rejectedTurns: Record<string, AgentTurnInput & { shortfall?: boolean; movedFrom?: AgentTurnInput }>;
   activeSessionId: Record<string, string>;
   agentTasks: AgentTaskSummary[];
+  extractingFrames?: ReadonlySet<string>;
   focusNodeId: string | null;
   runInputFocus?: RunInputFocus;
   workflowErrors?: WorkflowErrors;
@@ -824,6 +829,7 @@ export interface AppState extends ConfirmationState {
   usageAnalytics: UsageAnalyticsSummary | null;
 
   historyPast: Record<string, CanvasHistorySnapshot[]>;
+  reconcileRecovery?: typeof replayHistory;
   historyFuture: Record<string, CanvasHistorySnapshot[]>;
   canUndo: boolean;
   canRedo: boolean;
@@ -917,6 +923,7 @@ export interface AppState extends ConfirmationState {
   stillOnCanvas: WorkflowActionContext['stillOnCanvas'];
   getActiveProject: () => ProjectMetadata | undefined;
 
+  editGroups: (groups: NonNullable<CanvasDocument['groups']>, nodes?: CanvasNode[], history?: boolean) => void;
   setNodes: (nodes: CanvasNode[], persist?: boolean, recordHistory?: boolean) => void;
   setEdges: (edges: CanvasEdge[], persist?: boolean, recordHistory?: boolean) => void;
   addNode: (
@@ -936,9 +943,9 @@ export interface AppState extends ConfirmationState {
   deleteEdges: (edgeIds: string[]) => void;
   deleteElements: (nodeIds: string[], edgeIds: string[]) => void;
   duplicateNode: (nodeId: string) => CanvasNode | undefined;
-  duplicateSelectedNodes: (explicitIds?: string[]) => CanvasNode[];
+  duplicateSelectedNodes: (explicitIds?: string[], placement?: GroupPlacement) => CanvasNode[];
   copySelectedNodes: (explicitIds?: string[]) => number;
-  pasteClipboardNodes: (anchorFlowPos?: { x: number; y: number }) => CanvasNode[];
+  pasteClipboardNodes: (anchorFlowPos?: { x: number; y: number }, placement?: GroupPlacement, mode?: 'duplicate') => CanvasNode[];
   alignSelectedNodes: (
     mode: AlignMode,
     measured: Record<string, { width?: number; height?: number }>,
@@ -946,7 +953,7 @@ export interface AppState extends ConfirmationState {
   branchNode: (nodeId: string) => CanvasNode | undefined;
   connectNodes: (source: string, target: string, sourceHandle?: string | null, targetHandle?: string | null) => void;
   selectNode: (nodeId: string | null) => void;
-  setSelectedNodeIds: (ids: string[]) => void;
+  setSelectedNodeIds: (ids: string[], source?: 'group') => void;
   setSelectedEdgeIds: (ids: string[]) => void;
   toggleMinimap: () => void;
   consumeStagePrompt: (projectId: string, canvasId: string, nodeId: string, prompt: string) => void;
@@ -1153,6 +1160,13 @@ function productLocale(locale: string): Locale {
   return matchLanguage(locale) ?? 'en-US';
 }
 
+// Canvas and storyboard actions return the new nodes synchronously. Load their
+// shared placement code with the workspace, before either view can accept input.
+let pasteCanvas: typeof import('./pasteCanvas').pasteCanvas | undefined;
+export async function loadCanvasClipboard() {
+  pasteCanvas = (await import('./pasteCanvas')).pasteCanvas;
+}
+
 // OpenTV has a single active router. Give each mount fresh actions so late API
 // completions only update the store that issued them.
 let activeStore: ReturnType<typeof createAppStore> | undefined;
@@ -1173,7 +1187,7 @@ useAppStore.subscribe = (listener: (state: AppState, prevState: AppState) => voi
 export function currentAgentContext() {
   return currentStore().agentContext;
 }
-
+export function currentWorkflowContext() { return currentStore().workflowContext; }
 export function setCapabilities(next: Capabilities) {
   return currentStore().setCapabilities(next);
 }
@@ -1287,6 +1301,37 @@ function createAppStore(
     }
   });
 
+  function stepHistory(undo: boolean) {
+    const state = store.getState();
+    const current = state.getActiveCanvas();
+    if (!current) return;
+    const key = canvasKey(current.projectId, current.id);
+    const past = state.historyPast[key] ?? [];
+    const future = state.historyFuture[key] ?? [];
+    const snapshot = undo ? past.at(-1) : future[0];
+    if (!snapshot) return;
+
+    const { edit: restored, inverse } = snapshot.recoveryBase
+      ? state.reconcileRecovery!(current, snapshot)
+      : historyEdit(current, snapshot);
+    restored.updatedAt = new Date().toISOString();
+    const nextPast = undo ? remainingHistory(current, snapshot, past.slice(0, -1)) : [...past, inverse].slice(-50);
+    const nextFuture = undo ? [inverse, ...future].slice(0, 50) : remainingHistory(current, snapshot, future.slice(1));
+    store.setState({
+      ...canvasUpdate(state, key, restored),
+      historyPast: { ...state.historyPast, [key]: nextPast },
+      historyFuture: { ...state.historyFuture, [key]: nextFuture },
+      canUndo: nextPast.length > 0, canRedo: nextFuture.length > 0,
+      selectedEdgeIds: [],
+    });
+    void state.saveActiveCanvas();
+  }
+
+  function replaceRemoteCanvas(key: string, canvas: CanvasDocument) {
+    rememberCanvasBase(undefined, canvas);
+    store.setState(state => canvasUpdate(state, key, canvas));
+  }
+
   // A delayed event, job response or background GET must not roll the editor
   // back to a snapshot that predates a pending or just-acknowledged edit.
   function applyRemoteCanvas(projectId: string, canvasId: string, canvas: CanvasDocument) {
@@ -1295,8 +1340,7 @@ function createAppStore(
     if (hasUnsavedChanges(key)) return deferRefresh(projectId, canvasId, canvas.revision);
     const current = store.getState().canvases[key];
     if (!current || canvas.updatedAt < current.updatedAt) return;
-    rememberCanvasBase(undefined, canvas);
-    store.setState(state => ({ canvases: { ...state.canvases, [key]: canvas } }));
+    replaceRemoteCanvas(key, canvas);
     const active = store.getState();
     if (active.activeProjectId === projectId && active.activeCanvasId === canvasId) {
       void active.refreshCanvasMediaHealth(projectId, canvasId, canvas);
@@ -1311,10 +1355,8 @@ function createAppStore(
     if (!original) return;
     void api.getCanvas(projectId, canvasId).then(canvas => {
       if (store.getState().canvases[key] === original && !hasUnsavedChanges(key)) {
-        if (discard) {
-          rememberCanvasBase(undefined, canvas);
-          store.setState(state => ({ canvases: { ...state.canvases, [key]: canvas } }));
-        } else applyRemoteCanvas(projectId, canvasId, canvas);
+        if (discard) replaceRemoteCanvas(key, canvas);
+        else applyRemoteCanvas(projectId, canvasId, canvas);
       }
     }).catch(() => {});
   }
@@ -1400,29 +1442,6 @@ function createAppStore(
                 n.data.outputAssets?.length || n.data.stage3d?.cameras?.length),
           )),
     );
-  async function probeCanvasMediaHealth(
-    projectId: string,
-    canvasId: string,
-    doc: CanvasDocument | undefined,
-    timeoutMs: number,
-    postCanvas: boolean,
-  ): Promise<{ seq: number; health: MediaHealthMap | undefined }> {
-    const key = canvasKey(projectId, canvasId);
-    const seq = ++nextHealthSeq;
-    mediaHealthSeq.set(key, seq);
-    if (signal.aborted || (doc && !hasCanvasMediaRef(doc))) return { seq, health: {} };
-    try {
-      const health = await api.checkCanvasMediaHealth(
-        projectId,
-        canvasId,
-        postCanvas && doc ? { canvas: doc } : undefined,
-        AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
-      );
-      return { seq, health };
-    } catch {
-      return { seq, health: undefined };
-    }
-  }
   let modelRequest = 0;
   let cloudBalanceRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   function cancelCloudBalanceRefresh(): void {
@@ -1692,6 +1711,7 @@ function createAppStore(
   activeCanvasId: null,
   canvases: {},
   selectedNodeId: null,
+  groupSelection: false,
   selectedNodeIds: [],
   selectedEdgeIds: [],
   clipboard: null,
@@ -1995,6 +2015,7 @@ function createAppStore(
           canvases: { ...state.canvases, ...canvasMap },
           canvasMediaHealth: { ...state.canvasMediaHealth, [key]: {} },
           selectedNodeId: null,
+          groupSelection: false,
           selectedNodeIds: [],
           selectedEdgeIds: [],
           syncState: 'synced',
@@ -2034,6 +2055,7 @@ function createAppStore(
         activeProjectId: null,
         activeCanvasId: null,
         selectedNodeId: null,
+        groupSelection: false,
         selectedNodeIds: [],
         canUndo: false,
         canRedo: false,
@@ -2050,6 +2072,7 @@ function createAppStore(
       activeProjectId: nextActive,
       activeCanvasId: nextCanvasId,
       selectedNodeId: null,
+      groupSelection: false,
       selectedNodeIds: [],
       selectedEdgeIds: [],
       canUndo: nextKey ? (state.historyPast[nextKey]?.length ?? 0) > 0 : false,
@@ -2085,6 +2108,7 @@ function createAppStore(
         : state.canvases,
       route: 'workspace',
       selectedNodeId: null,
+      groupSelection: false,
       selectedNodeIds: [],
       syncState: 'synced',
     }));
@@ -2229,6 +2253,7 @@ function createAppStore(
           canvases: { ...state.canvases, [key]: canvas },
           canvasMediaHealth: { ...state.canvasMediaHealth, [key]: {} },
           selectedNodeId: null,
+          groupSelection: false,
           selectedNodeIds: [],
           selectedEdgeIds: [],
           syncState: 'synced',
@@ -2284,6 +2309,7 @@ function createAppStore(
         canvases: { ...state.canvases, [canvasKey(projectId, canvas.id)]: canvas },
         activeSessionId: { ...state.activeSessionId, [canvasKey(projectId, canvas.id)]: '' },
         selectedNodeId: null,
+        groupSelection: false,
         selectedNodeIds: [],
       }));
       void get().loadSessions(projectId, canvas.id);
@@ -2363,108 +2389,31 @@ function createAppStore(
     const key = canvasKey(activeProjectId, activeCanvasId);
     const current = canvases[key];
     if (!current && !explicitSnapshot) return;
-    const snap: CanvasHistorySnapshot = explicitSnapshot
-      ? structuredClone(explicitSnapshot)
-      : structuredClone({
-          nodes: current!.nodes,
-          edges: current!.edges,
-        });
+    const snap = structuredClone(explicitSnapshot ?? {
+      nodes: current!.nodes, edges: current!.edges, groups: current!.groups,
+    });
     const nextPast = [...(historyPast[key] ?? []), snap].slice(-50);
     set((state) => ({
       historyPast: { ...state.historyPast, [key]: nextPast },
       historyFuture: { ...state.historyFuture, [key]: [] },
-      canUndo: nextPast.length > 0,
+      canUndo: true,
       canRedo: false,
     }));
   },
 
-  undo: () => {
-    const { activeProjectId, activeCanvasId, canvases, historyPast, historyFuture } = get();
-    if (!activeProjectId || !activeCanvasId) return;
-    const key = canvasKey(activeProjectId, activeCanvasId);
-    const current = canvases[key];
-    const past = historyPast[key] ?? [];
-    if (!current || past.length === 0) return;
+  undo: () => stepHistory(true),
+  redo: () => stepHistory(false),
 
-    const prev = past[past.length - 1];
-    const nextPast = past.slice(0, -1);
-    const currentSnap: CanvasHistorySnapshot = structuredClone({
-      fields: prev.fields && recoveryFields(current),
-      nodes: current.nodes,
-      edges: current.edges,
-    });
-    const nextFuture = [currentSnap, ...(historyFuture[key] ?? [])].slice(0, 50);
-
-    const restoredNodes = structuredClone(prev.nodes);
-    const validIds = new Set(restoredNodes.map((n) => n.id));
-
-    set((state) => {
-      const nextSelected = state.selectedNodeIds.filter((id) => validIds.has(id));
-      return {
-        canvases: {
-          ...state.canvases,
-          [key]: {
-            ...current,
-            ...(prev.fields && recoveryFields(prev.fields)),
-            nodes: restoredNodes,
-            edges: structuredClone(prev.edges),
-            updatedAt: new Date().toISOString(),
-          },
-        },
-        historyPast: { ...state.historyPast, [key]: nextPast },
-        historyFuture: { ...state.historyFuture, [key]: nextFuture },
-        canUndo: nextPast.length > 0,
-        canRedo: nextFuture.length > 0,
-        selectedNodeIds: nextSelected,
-        selectedNodeId: nextSelected[0] ?? null,
-        selectedEdgeIds: [],
-      };
-    });
-    void get().saveActiveCanvas();
-  },
-
-  redo: () => {
-    const { activeProjectId, activeCanvasId, canvases, historyPast, historyFuture } = get();
-    if (!activeProjectId || !activeCanvasId) return;
-    const key = canvasKey(activeProjectId, activeCanvasId);
-    const current = canvases[key];
-    const future = historyFuture[key] ?? [];
-    if (!current || future.length === 0) return;
-
-    const next = future[0];
-    const nextFuture = future.slice(1);
-    const currentSnap: CanvasHistorySnapshot = structuredClone({
-      fields: next.fields && recoveryFields(current),
-      nodes: current.nodes,
-      edges: current.edges,
-    });
-    const nextPast = [...(historyPast[key] ?? []), currentSnap].slice(-50);
-
-    const restoredNodes = structuredClone(next.nodes);
-    const validIds = new Set(restoredNodes.map((n) => n.id));
-
-    set((state) => {
-      const nextSelected = state.selectedNodeIds.filter((id) => validIds.has(id));
-      return {
-        canvases: {
-          ...state.canvases,
-          [key]: {
-            ...current,
-            ...(next.fields && recoveryFields(next.fields)),
-            nodes: restoredNodes,
-            edges: structuredClone(next.edges),
-            updatedAt: new Date().toISOString(),
-          },
-        },
-        historyPast: { ...state.historyPast, [key]: nextPast },
-        historyFuture: { ...state.historyFuture, [key]: nextFuture },
-        canUndo: nextPast.length > 0,
-        canRedo: nextFuture.length > 0,
-        selectedNodeIds: nextSelected,
-        selectedNodeId: nextSelected[0] ?? null,
-        selectedEdgeIds: [],
-      };
-    });
+  editGroups: (groups, nodes, history = true) => {
+    const current = get().getActiveCanvas();
+    if (!current) return;
+    const key = canvasKey(current.projectId, current.id);
+    const next = { ...current, nodes: nodes ?? current.nodes, groups: normalizeGroups(groups, nodes ?? current.nodes), updatedAt: new Date().toISOString() };
+    if (history) get().pushHistorySnapshot(groupHistory(current, next));
+    set(state => ({
+      canvases: { ...state.canvases, [key]: next },
+      selectedEdgeIds: [],
+    }));
     void get().saveActiveCanvas();
   },
 
@@ -2481,10 +2430,10 @@ function createAppStore(
       return {
         canvases: {
           ...state.canvases,
-          [key]: { ...current, nodes, updatedAt: new Date().toISOString() },
+          [key]: { ...current, nodes, ...(current.groups && nodes.length < current.nodes.length && { groups: normalizeGroups(current.groups, nodes) }), updatedAt: new Date().toISOString() },
         },
         selectedNodeIds: nextSelected,
-        selectedNodeId: nextSelected[0] ?? null,
+        selectedNodeId: state.groupSelection ? null : nextSelected[0] ?? null,
       };
     });
     if (persist) void get().saveActiveCanvas();
@@ -2507,7 +2456,6 @@ function createAppStore(
     }));
     if (persist) void get().saveActiveCanvas();
   },
-
   addNode: (nodeType, opts) => {
     const { activeProjectId, activeCanvasId, canvases, defaultAspectRatio, locale } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
@@ -2631,6 +2579,7 @@ function createAppStore(
         [key]: nextCanvasDoc,
       },
       selectedNodeId: id,
+      groupSelection: false,
       selectedNodeIds: [id],
       selectedEdgeIds: [],
     }));
@@ -2650,7 +2599,7 @@ function createAppStore(
     const existingNode = current.nodes.find((n) => n.id === nodeId);
     if (!existingNode) return;
 
-    dataPatch = upscalePatch(existingNode, dataPatch, get().models);
+    dataPatch = withStoryIdea(existingNode.type, existingNode.data, upscalePatch(existingNode, dataPatch, get().models));
 
     if (existingNode.type === 'audio' && ['model', 'providerId', 'mode', 'voiceId', 'speakerVoice'].some(key => Object.hasOwn(dataPatch, key))) {
       const model = selectAudioNodeModel(get(), dataPatch.model ?? existingNode.data.model, dataPatch.providerId ?? existingNode.data.providerId);
@@ -2788,12 +2737,15 @@ function createAppStore(
     const validEdgeIds = new Set(survivingEdges.map((e) => e.id));
     set((state) => {
       const nextSelectedNodes = state.selectedNodeIds.filter((id) => !removeNodeSet.has(id));
+      const groups = current.groups && normalizeGroups(current.groups, nextNodes);
+      const groupSelection = state.groupSelection && includesWholeGroup(groups, new Set(nextSelectedNodes));
       return {
         canvases: {
           ...state.canvases,
-          [key]: { ...current, nodes: nextNodes, edges: survivingEdges, updatedAt: nowIso },
+          [key]: { ...current, nodes: nextNodes, ...(groups && { groups }), edges: survivingEdges, updatedAt: nowIso },
         },
-        selectedNodeId: nextSelectedNodes[0] ?? null,
+        selectedNodeId: groupSelection ? null : nextSelectedNodes[0] ?? null,
+        groupSelection,
         selectedNodeIds: nextSelectedNodes,
         selectedEdgeIds: state.selectedEdgeIds.filter((id) => validEdgeIds.has(id)),
       };
@@ -2813,10 +2765,7 @@ function createAppStore(
     get().deleteElements([], edgeIds);
   },
 
-  duplicateNode: (nodeId) => {
-    const duplicated = get().duplicateSelectedNodes([nodeId]);
-    return duplicated[0];
-  },
+  duplicateNode: (nodeId) => get().duplicateSelectedNodes([nodeId])[0],
 
   copySelectedNodes: (explicitIds) => {
     const canvas = get().getActiveCanvas();
@@ -2827,89 +2776,43 @@ function createAppStore(
     const nodes = canvas.nodes.filter((n) => idSet.has(n.id));
     if (nodes.length === 0) return 0;
     const edges = canvas.edges.filter((e) => idSet.has(e.source) && idSet.has(e.target));
-    set({ clipboard: structuredClone({ nodes, edges }) });
+    // A single remaining member and its frame have separate clipboard actions.
+    const withGroups = canvas.groups && (ids.length > 1 || (!explicitIds && get().groupSelection));
+    set({ clipboard: structuredClone({ nodes, edges, ...(withGroups && { groups: completeGroups(canvas.groups, idSet) }) }) });
     return nodes.length;
   },
 
-  pasteClipboardNodes: (anchorFlowPos) => {
-    const { activeProjectId, activeCanvasId, canvases, clipboard, locale } = get();
-    if (!activeProjectId || !activeCanvasId || !clipboard || clipboard.nodes.length === 0) return [];
-    const key = canvasKey(activeProjectId, activeCanvasId);
-    const current = canvases[key];
-    if (!current) return [];
+  pasteClipboardNodes: (anchorFlowPos, placement, mode) => {
+    const { clipboard, locale } = get();
+    const current = get().getActiveCanvas();
+    if (!current || !clipboard?.nodes.length) return [];
+    if (!pasteCanvas) throw new Error('Canvas clipboard has not been loaded');
+    const key = canvasKey(current.projectId, current.id);
 
-    get().pushHistorySnapshot();
-    const minX = Math.min(...clipboard.nodes.map((n) => n.position.x));
-    const minY = Math.min(...clipboard.nodes.map((n) => n.position.y));
-    const offsetX = anchorFlowPos ? anchorFlowPos.x - minX : 48;
-    const offsetY = anchorFlowPos ? anchorFlowPos.y - minY : 48;
-    const idMap = new Map<string, string>();
     const suffix = locale === 'zh-CN' ? ' (副本)' : ' (Copy)';
 
-    const pastedNodes = clipboard.nodes.map((src, idx) => {
-      const node = structuredClone(src);
-      node.id = `node-${src.type}-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
-      idMap.set(src.id, node.id);
-      node.position = { x: Math.round(src.position.x + offsetX), y: Math.round(src.position.y + offsetY) };
-      node.data.label += suffix;
-      node.data.status = 'idle';
-      node.data.stale = false;
-      node.data.staleReason = undefined;
-      node.data.staleSince = undefined;
-      node.data.errorMessage = undefined;
-      return node;
-    });
-
-    for (const { data } of pastedNodes) {
-      for (const shot of data.scriptShots ?? []) {
-        const hadVisual = shot.imageNodeId || shot.videoNodeId;
-        if (shot.imageNodeId) shot.imageNodeId = idMap.get(shot.imageNodeId);
-        if (shot.videoNodeId) shot.videoNodeId = idMap.get(shot.videoNodeId);
-        if (hadVisual && !shot.imageNodeId && !shot.videoNodeId) shot.visualBindingDetached = true;
-        if (shot.audioNodeId) shot.audioNodeId = idMap.get(shot.audioNodeId);
-      }
-    }
-    const pastedEdges: CanvasEdge[] = clipboard.edges
-      .map((e, idx) => {
-        const s = idMap.get(e.source);
-        const t = idMap.get(e.target);
-        if (!s || !t) return null;
-        return {
-          ...structuredClone(e),
-          id: `edge-${s}-${t}-${idx}-${Date.now().toString(36)}`,
-          source: s,
-          target: t,
-        };
-      })
-      .filter((e): e is CanvasEdge => e !== null);
-
-    const pastedIds = pastedNodes.map((n) => n.id);
-    const nextCanvasDoc: CanvasDocument = {
-      ...current,
-      nodes: [...current.nodes, ...pastedNodes],
-      edges: [...current.edges, ...pastedEdges],
-      updatedAt: new Date().toISOString(),
-    };
+    const duplicateSizes = mode === 'duplicate' ? placement?.measured ?? get().canvasMeasurements ?? {} : undefined;
+    const { nextCanvasDoc, pastedNodes, history } = pasteCanvas(current, clipboard, suffix, anchorFlowPos, placement, duplicateSizes);
+    get().pushHistorySnapshot(history);
     set((state) => ({
       canvases: {
         ...state.canvases,
         [key]: nextCanvasDoc,
       },
-      selectedNodeId: pastedIds[0] ?? null,
-      selectedNodeIds: pastedIds,
+      ...nodeSelectionChange(state, nextCanvasDoc, pastedNodes.map(n => n.id), true),
       selectedEdgeIds: [],
     }));
     void get().saveActiveCanvas();
     if (pastedNodes.some((n) => (n.data.inputAssets?.length ?? 0) > 0 || (n.data.outputAssets?.length ?? 0) > 0)) {
-      void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId, nextCanvasDoc);
+      void get().refreshCanvasMediaHealth(current.projectId, current.id, nextCanvasDoc);
     }
     return pastedNodes;
   },
 
-  duplicateSelectedNodes: (explicitIds) => {
+  duplicateSelectedNodes: (explicitIds, placement) => {
     const count = get().copySelectedNodes(explicitIds);
     if (count === 0) return [];
-    return get().pasteClipboardNodes();
+    return get().pasteClipboardNodes(undefined, placement, 'duplicate');
   },
 
   alignSelectedNodes: (mode, measured) => {
@@ -2919,6 +2822,7 @@ function createAppStore(
     const current = canvases[key];
     if (!current) return;
 
+    if (includesWholeGroup(current.groups, new Set(selectedNodeIds))) return;
     const aligned = computeAlignedPositions(current.nodes, selectedNodeIds, measured, mode);
     if (aligned.size === 0) return;
 
@@ -2984,6 +2888,7 @@ function createAppStore(
         },
       },
       selectedNodeId: id,
+      groupSelection: false,
       selectedNodeIds: [id],
     }));
     void get().saveActiveCanvas();
@@ -3186,31 +3091,15 @@ function createAppStore(
     }
     set({
       selectedNodeId: nodeId,
-      selectedNodeIds: nextIds,
+      groupSelection: false, selectedNodeIds: nextIds,
       selectedEdgeIds: [],
     });
   },
 
-  setSelectedNodeIds: (ids) => {
+  setSelectedNodeIds: (ids, source) => {
     const state = get();
-    const active =
-      state.activeProjectId && state.activeCanvasId
-        ? state.canvases[canvasKey(state.activeProjectId, state.activeCanvasId)]
-        : undefined;
-    const validSet = active ? new Set(active.nodes.map((n) => n.id)) : null;
-    const filteredIds = validSet ? ids.filter((id) => validSet.has(id)) : ids;
-    const nextPrimary = filteredIds[0] ?? null;
-    if (
-      state.selectedNodeId === nextPrimary &&
-      filteredIds.length === state.selectedNodeIds.length &&
-      filteredIds.every((id, i) => id === state.selectedNodeIds[i])
-    ) {
-      return;
-    }
-    set({
-      selectedNodeIds: filteredIds,
-      selectedNodeId: nextPrimary,
-    });
+    const selection = nodeSelectionChange(state, state.getActiveCanvas(), ids, source === 'group');
+    if (selection) set(selection);
   },
 
   setSelectedEdgeIds: (ids) => {
@@ -3483,6 +3372,7 @@ function createAppStore(
         tags: input.tags,
         nodes: canvas.nodes,
         edges: canvas.edges,
+        groups: canvas.groups,
       });
       set((state) => ({
         templates: [created, ...state.templates.filter((t) => t.id !== created.id)],
@@ -3524,6 +3414,7 @@ function createAppStore(
         : state.canvases,
       route: 'workspace',
       selectedNodeId: null,
+      groupSelection: false,
       selectedNodeIds: [],
       syncState: 'synced',
       canUndo: false,
@@ -3552,6 +3443,7 @@ function createAppStore(
         canvases: { ...state.canvases, [canvasKey(projectId, canvas.id)]: canvas },
         activeSessionId: { ...state.activeSessionId, [canvasKey(projectId, canvas.id)]: '' },
         selectedNodeId: null,
+        groupSelection: false,
         selectedNodeIds: [],
         canUndo: false,
         canRedo: false,
@@ -3588,18 +3480,23 @@ function createAppStore(
     if (signal.aborted) return {};
     const key = canvasKey(projectId, canvasId);
     const targetCanvas = canvasOverride ?? get().canvases[key];
-    const { seq, health } = await probeCanvasMediaHealth(
-      projectId,
-      canvasId,
-      targetCanvas,
-      6000,
-      Boolean(canvasOverride),
-    );
-    if (health === undefined) return get().canvasMediaHealth[key] ?? {};
-    if (!signal.aborted && mediaHealthSeq.get(key) === seq) {
-      set((state) => ({ canvasMediaHealth: { ...state.canvasMediaHealth, [key]: health } }));
+    const seq = ++nextHealthSeq;
+    mediaHealthSeq.set(key, seq);
+    try {
+      const { mediaHealth, cachedTemplateVideos } = targetCanvas && !hasCanvasMediaRef(targetCanvas)
+        ? { mediaHealth: {}, cachedTemplateVideos: [] }
+        : await api.checkCanvasMediaHealth(projectId, canvasId, canvasOverride ? { canvas: canvasOverride } : undefined,
+            AbortSignal.any([signal, AbortSignal.timeout(6000)]));
+      if (!signal.aborted && mediaHealthSeq.get(key) === seq) {
+        set(state => ({
+          canvasMediaHealth: { ...state.canvasMediaHealth, [key]: mediaHealth },
+          cachedTemplateVideos: { ...state.cachedTemplateVideos, [key]: new Set(cachedTemplateVideos) },
+        }));
+      }
+      return mediaHealth;
+    } catch {
+      return get().canvasMediaHealth[key] ?? {};
     }
-    return health;
   },
 
   refreshAllAssets: async () => {
@@ -4682,10 +4579,9 @@ function createAppStore(
       set({ modal: { kind: 'export', tab: section === 'bundle' ? 'bundle' : 'video' } });
     } else if (kind === 'sculta-3d') {
       set({ modal: { kind: 'sculta-3d', initialAssetPath: section } });
-    } else if (kind === 'director-3d') {
-      set({ modal: { kind: 'director-3d', nodeId: section ?? '' } });
-    } else if (kind === 'video-editor') {
-      set({ modal: { kind: 'video-editor', nodeId: section ?? '' } });
+    } else if (kind === 'director-3d' || kind === 'expand-image' || kind === 'video-editor') {
+      if (kind === 'expand-image') trackUiClick('overlay', 'open_modal', { modal_kind: kind });
+      set({ modal: { kind, nodeId: section ?? '' } });
     } else {
       set({ modal: { kind } as ModalState });
     }
@@ -4796,7 +4692,8 @@ function createAppStore(
 
     if (event.type === 'assets:updated' && event.projectId) {
       void state.refreshProjectAssets(event.projectId);
-      if (state.activeProjectId === event.projectId && state.activeCanvasId) {
+      // New frames enter the library before the canvas that references them is ready.
+      if (event.payload?.source !== 'extracted-frame' && state.activeProjectId === event.projectId && state.activeCanvasId) {
         void state.refreshCanvasMediaHealth(event.projectId, state.activeCanvasId);
       }
       return;
@@ -5042,7 +4939,7 @@ function createAppStore(
     store, get signal() { return accountLifetime.signal; }, get setupSignal() { return setupLifetime.signal; },
     pendingSelections, bumpSessionLoadSeq, staleSessionResponse, blockingAgentSessions, refreshRemoteCanvas, prepareCanvas,
   };
-  return Object.assign(store, { setCapabilities, agentContext });
+  return Object.assign(store, { setCapabilities, agentContext, workflowContext });
 }
 
 export function previewDefaultNodeAspectRatio(

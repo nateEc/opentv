@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { CanvasRevisionConflictError, ProjectStore } from '../server/projects/store.ts';
 import { TurnGuard } from '../server/agents/turn-guard.ts';
+import { AgentRuntime } from '../server/agents/runtime.ts';
 import { extractProjectEntities } from '../server/projects/entities.ts';
 import { MissingProviderCredentialsError } from '../server/providers/errors.ts';
 import { LinkError } from '../server/providers/link.ts';
@@ -139,6 +140,153 @@ test('OPEND-7235: a rejected Link credential releases the guarded text receipt',
   providers.generateText = async () => ({ text: 'ok', model: 'text' });
   const result = await executor.runNode(...ids, 'text', options);
   assert.equal(result.node.data.outputText, 'ok');
+});
+
+test('empty extraction never supplies a demo cast or creates materials from a previous script', async t => {
+  const { ids, store, providers } = await setup(t);
+  const before = await store.updateProject(ids[0], { entities: [
+    { id: 'original', kind: 'character', name: 'Mira', description: 'Pilot', visualPrompt: 'Flight suit' },
+  ] });
+  const canvas = await store.getCanvas(...ids);
+  const material = t.mock.method(store, 'createUserMaterial');
+  providers.generateText = async () => ({ text: '{"entities":[]}', model: 'text' });
+  for (const text of ['Fade to black.', 'A cyber city at night.']) {
+    const result = await extractProjectEntities(store, providers, ids[0], { text, createCharacterNodes: true });
+    assert.deepEqual(result.createdNodes, []);
+    assert.deepEqual(result.entities, before.entities);
+    assert.deepEqual(result.project.entities, before.entities);
+  }
+  assert.deepEqual((await store.getProject(ids[0])).entities, before.entities);
+  assert.deepEqual((await store.getCanvas(...ids)).nodes, canvas.nodes);
+  assert.equal(material.mock.callCount(), 0);
+});
+
+for (const [initial, next] of [
+  [['Mira'], ['Sam']],
+  [['Mira', 'Sam'], ['Sam', 'Alex']],
+]) {
+  test(`extracting ${next.join(', ')} after ${initial.join(', ')} keeps character sheets separate`, async t => {
+    const { ids, store, providers } = await setup(t);
+    const extract = (names: string[]) => {
+      providers.generateText = async () => ({ text: JSON.stringify(names.map(name => ({ name }))), model: 'text' });
+      return extractProjectEntities(store, providers, ids[0], { text: names.join(', '), createCharacterNodes: true });
+    };
+    const first = await extract(initial);
+    assert.equal(first.createdNodes.length, initial.length);
+    const second = await extract(next);
+    assert.equal(second.createdNodes.length, 1);
+    const [added] = second.createdNodes;
+    assert.equal(second.entities.at(-1)?.refNodeId, added.id);
+    const canvas = await store.getCanvas(...ids);
+    for (const sheet of first.createdNodes) {
+      assert.deepEqual(canvas.nodes.find(node => node.id === sheet.id)?.position, sheet.position);
+      assert.ok(added.position.x >= sheet.position.x + 320);
+    }
+  });
+}
+
+test('script characters with reused IDs resolve to their own descriptions after reopening', async t => {
+  const { root, ids, store, providers } = await setup(t);
+  const mira = { id: 'c1', name: 'Mira', description: 'Pilot' };
+  await store.updateProject(ids[0], { entities: [
+    { ...mira, kind: 'character', visualPrompt: 'Flight suit', refNodeId: 'a', refAssetPath: 'mira.png' },
+  ] });
+  const characters = [
+    { id: 'c1', name: 'Sam', description: 'Navigator' },
+    { id: 'c1', name: 'Alex', description: 'Mechanic' },
+  ];
+  providers.generateText = async () => ({ text: JSON.stringify({ characters, shots: [] }), model: 'text' });
+  const result = await extractProjectEntities(store, providers, ids[0], { text: 'Sam and Alex', createCharacterNodes: true });
+  const reopened = new ProjectStore(root);
+  const runtime = new AgentRuntime({ projectStore: reopened, providers: new ProviderService(path.join(root, 'config.json')) });
+  const saved = (await reopened.getProject(ids[0])).entities!;
+  assert.deepEqual(saved, result.entities);
+  assert.equal(saved[0].id, mira.id);
+  assert.equal(saved[0].refAssetPath, 'mira.png');
+  assert.equal(saved[0].refNodeId, 'a');
+  for (const [index, character] of [mira, ...characters].entries()) {
+    const { id } = saved[index];
+    const mention = { kind: 'entity' as const, id, label: character.name, value: id };
+    const { contextLines } = await runtime.resolveMentions(...ids, '', [mention]);
+    assert.equal(contextLines.length, 1);
+    assert.ok(contextLines[0].includes(character.description), contextLines[0]);
+  }
+  assert.equal(new Set(saved.map(e => e.id)).size, 3);
+  assert.deepEqual(saved.slice(1).map(e => e.refNodeId), result.createdNodes.map(n => n.id));
+  const together = await runtime.resolveMentions(...ids, saved.map(e => `@entity:${e.id}`).join(' '));
+  assert.equal(together.contextLines.length, 3);
+  assert.ok(together.contextLines.every((line, i) => line.includes(saved[i].description)));
+
+  providers.generateText = async () => ({ text: JSON.stringify({ entities: [
+    { ...mira, id: 'other', description: 'Captain' }, { ...characters[0], id: 'changed' },
+  ] }), model: 'text' });
+  const again = await extractProjectEntities(reopened, providers, ids[0], { text: 'Mira and Sam', createCharacterNodes: true });
+  assert.deepEqual(again.createdNodes, []);
+  assert.equal(again.entities[0].description, 'Captain');
+  for (const [index, before] of saved.entries()) {
+    const after = again.entities[index];
+    assert.equal(after.id, before.id);
+    assert.equal(after.refNodeId, before.refNodeId);
+    assert.equal(after.refAssetPath, before.refAssetPath);
+  }
+});
+
+test('the first new entity keeps an unused provider ID when the same response repeats it', async t => {
+  const { ids, store, providers } = await setup(t);
+  const entities = [
+    { id: 'same', name: 'Sam' }, { id: 'same', name: 'Alex' },
+    { id: 'same', name: 'Station', kind: 'scene' }, { id: 'prop1', name: 'Map', kind: 'prop' },
+  ];
+  providers.generateText = async () => ({ text: JSON.stringify(entities), model: 'text' });
+  const result = await extractProjectEntities(store, providers, ids[0], { text: 'Sam and Alex at the station' });
+  const saved = (await store.getProject(ids[0])).entities!;
+  assert.equal(saved[0].id, 'same');
+  assert.equal(saved[3].id, 'prop1');
+  assert.equal(new Set(saved.map(e => e.id)).size, 4);
+  assert.deepEqual(result.entities, saved);
+});
+
+test('an unavailable extractor cannot persist an invented character or scene', async t => {
+  const { ids, store, providers } = await setup(t);
+  const before = await store.getProject(ids[0]);
+  const failure = new Error('Text provider unavailable');
+  providers.generateText = async () => { throw failure; };
+  await assert.rejects(extractProjectEntities(store, providers, ids[0], {
+    text: 'The curtains rise.', createCharacterNodes: true,
+  }), failure);
+  providers.generateText = async () => ({ text: '{private draft}', model: 'text' });
+  await assert.rejects(extractProjectEntities(store, providers, ids[0], { text: 'The curtains rise.' }),
+    { message: 'Entity extraction returned invalid JSON' });
+  assert.deepEqual((await store.getProject(ids[0])).entities, before.entities);
+});
+
+test('script-shaped model output preserves names outside the surname heuristic', async t => {
+  const { ids, store, providers } = await setup(t);
+  providers.generateText = async () => ({
+    text: JSON.stringify({ characters: [{ name: '王岚', promptAnchor: 'A pilot in a red flight suit' }], shots: [] }),
+    model: 'text',
+  });
+  const result = await extractProjectEntities(store, providers, ids[0], {
+    text: '王岚推开舱门。', createCharacterNodes: true,
+  });
+  assert.deepEqual(result.entities.map(e => e.name), ['王岚']);
+  assert.match(result.createdNodes[0].data.prompt!, /red flight suit/);
+});
+
+test('a fallback can still create a sheet for a name in the script, without rebuilding unrelated sheets', async t => {
+  const { ids, store, providers } = await setup(t);
+  providers.generateText = async () => ({ text: '[{"name":"Mira","kind":"character"}]', model: 'text' });
+  const first = await extractProjectEntities(store, providers, ids[0], { text: 'Mira', createMaterialPresets: false });
+  const material = t.mock.method(store, 'createUserMaterial');
+  providers.generateText = async () => ({ text: 'invalid JSON', model: 'text' });
+  const result = await extractProjectEntities(store, providers, ids[0], {
+    text: '侦探苏晴：开门。', createCharacterNodes: true,
+  });
+  assert.deepEqual(result.entities.map(e => e.name), ['Mira', '苏晴']);
+  assert.deepEqual(result.entities[0], first.entities[0]);
+  assert.equal(result.createdNodes.length, 1);
+  assert.equal(result.entities[1].refNodeId, result.createdNodes[0].id);
+  assert.deepEqual(material.mock.calls.map(call => call.arguments[0].name), ['苏晴']);
 });
 
 test('OPEND-7235: entity extraction propagates a charge rejection without fallback writes', async t => {

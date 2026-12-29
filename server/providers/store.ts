@@ -118,8 +118,9 @@ import { implicitVideoModel, matchMedia, mediaRequest, missingMediaModel, reques
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
 import type { VideoOrderUpdate } from './media-recovery.ts';
-import { preflightSyncVideo, confirmedSyncRequest, assertLipsyncAudioSupport, canResolveCompatibleVideo, checkCompatibleLimits, checkProviderSupport, endpointChanged, isConfigured, localFallback, pinnedCompatibleVideo, sanitizeProviderForClient, withDefaultKey } from './provider-support.ts';
+import { preflightSyncVideo, confirmedSyncRequest, assertFrameInputs, assertLipsyncAudioSupport, canResolveCompatibleVideo, checkCompatibleLimits, checkProviderSupport, endpointChanged, isConfigured, localFallback, pinnedCompatibleVideo, sanitizeProviderForClient, withDefaultKey } from './provider-support.ts';
 import { localH3Model, routedH3Model } from './local-video-models.ts';
+import { saveLocalMedia } from './local-media-save.ts';
 import { unavailableLocalImage } from './local-image.ts';
 import { localFailure } from './local-diagnostics.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
@@ -258,7 +259,7 @@ export interface MediaGenerationResult {
   providerId: string;
   predictionId?: string;
   estimatedCostUsd?: number;
-  outputs: MediaAssetBuffer[];
+  outputs: MediaAssetBuffer[]; leftOutMovie?: boolean; // see isExtraMovie
 }
 
 export { MissingProviderCredentialsError, ModelUnavailableError };
@@ -2854,15 +2855,13 @@ export class ProviderService {
 
     if (local) {
       const res = await generateLocalImage(local);
-      const outputs = await saveOutputIfRequested(res.outputs, req.saveToPath);
-      return {
+      return saveLocalMedia({
         imageEdited: Boolean(local.referenceImages?.length),
         modelId: model.id,
         providerId: provider.id,
-        predictionId: res.predictionId,
+        ...res,
         estimatedCostUsd: 0,
-        outputs,
-      };
+      }, req.saveToPath);
     }
 
     throw new Error(`Provider "${provider.id}" does not support image generation.`);
@@ -3067,7 +3066,9 @@ export class ProviderService {
     if (provider.kind === 'imagineart') return generateImagineArtVideo(provider, model, req, image, saveOutputIfRequested, this.compatibleVideoTasks);
 
     if (provider.kind === 'local-video') {
+      let cleanup: (() => Promise<void>) | undefined;
       const res = await generateLocalVideo({
+        deferCleanup: req.saveToPath ? release => { cleanup = release; } : undefined,
         beforeDispatch: req.beforeDispatch,
         baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL,
         apiKey: provider.apiKey,
@@ -3083,14 +3084,9 @@ export class ProviderService {
         signal: req.signal,
         onProgress: req.onProgress,
       });
-      const outputs = await saveOutputIfRequested(res.outputs, req.saveToPath);
-      return {
-        modelId: model.id,
-        providerId: provider.id,
-        predictionId: res.predictionId,
-        estimatedCostUsd: 0,
-        outputs,
-      };
+      return saveLocalMedia({
+        ...res, modelId: model.id, providerId: provider.id, estimatedCostUsd: 0,
+      }, req.saveToPath, cleanup);
     }
 
     throw new Error(`Provider "${provider.id}" does not support video generation.`);
@@ -3391,9 +3387,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         const resolveBinding = async () => {
           const binding = await service.resolveModel(rawModel || undefined, modality, data.providerId, signal,
             type === 'video' ? { ...context, nodeMode: data.mode ?? '' } : context);
-          if (type === 'image' && context.hasReferenceImages) {
-            assertImageReferenceSupport(binding.model, binding.provider, context.mode);
-          }
+          assertFrameInputs(binding.model, binding.provider, context.videoInputs);
+          if (type === 'image' && context.hasReferenceImages) assertImageReferenceSupport(binding.model, binding.provider, context.mode);
           return binding;
         };
         // Direct inputs must be checked before any upstream dispatch, even on bare catalog IDs.
@@ -3428,10 +3423,11 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         const mixed = context.referenceReview || hasReferenceMedia(inputs?.references);
         const checkRefs = context.mode === 'reference-to-video' && inputs &&
           shouldCheckVideoReferences(providers, rawModel, data.providerId, inputs.referenceImages.length);
-        if (type === 'video' && (checkRefs || mixed || (rawModel && checkVideoSpecs) || (checkCompatible &&
-            (rawModel || data.providerId || inputs?.image || inputs?.lastImage || inputs?.referenceImages.length || inputs?.video)))) {
+        const checkFrames = inputs?.image;
+        if (type === 'video' && (checkRefs || mixed || checkFrames || (rawModel && checkVideoSpecs) ||
+            (checkCompatible && (rawModel || data.providerId || inputs?.image || inputs?.lastImage || inputs?.referenceImages.length || inputs?.video)))) {
           const { model, provider } = await resolveBinding().catch(error => videoBindingError(error, data, compatibleProviders));
-          if (checkRefs) await preflightVideoReferenceCount(provider, inputs.referenceImages.length);
+          if (checkRefs) await preflightVideoReferenceCount(model, provider, data, inputs.referenceImages.length);
           if (mixed || referenceProtocol(model.compatible?.protocol)) {
             const { preflightReferences } = await import('./reference-inputs.ts');
             await preflightReferences(model, provider, data, context, workflowPreflight, signal);
@@ -3449,7 +3445,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
               continue;
             }
             assertCompatibleFrameMode(model, {
-              mode: context.mode, aspectRatio: data.aspectRatio ?? context.aspectRatio,
+              ...inputs, mode: context.mode, aspectRatio: data.aspectRatio ?? context.aspectRatio,
               frameIssue: context.frameIssue ?? (inputs ? undefined : explicitFrameIssue(data.inputAssets?.filter(a => a.kind === 'image') ?? [])),
             });
           }
