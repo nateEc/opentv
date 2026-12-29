@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { normalize } from 'node:path';
 import { test } from 'node:test';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
-import { VALID_PNG_BUFFER } from './fixtures/media.ts';
+import { singleProjectInputs } from '../server/projects/source-access.ts';
+import { formatMediaInputDiagnostics, formatWorkflowValidationIssue } from '../shared/node-validation.ts';
+import { makeValidPng, VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { createTv104Fixture, PLUS_MEDIA_MODELS } from './helpers/opendesign-workspace-fixture.ts';
 
 for (const [source, batchCount, atlas] of [
@@ -89,5 +92,150 @@ for (const [source, batchCount, atlas] of [
     }
     assert.equal(state.videoSubmissions.length, atlas === 'configured' ? 0 : 1);
     assert.equal(state.atlasSubmissions, atlas === 'configured' ? 1 : 0);
+  });
+}
+
+type SavedWiring = 'explicit' | 'local' | 'legacy' | 'ref_image';
+type MediaReason = 'corrupt' | 'missing' | 'empty' | 'unreadable' | 'cross_project';
+
+interface CatalogPreflightCase {
+  name: string;
+  model: 'catalog' | 'automatic';
+  savedFrame: 'first_frame' | 'last_frame';
+  wiring: SavedWiring;
+  reason: MediaReason;
+  seeded?: boolean;
+  shared?: boolean;
+  batchCount?: number;
+}
+
+const catalogPreflightCases: CatalogPreflightCase[] = [
+  { name: 'catalog corrupt first_frame skips 4-image last_frame batch', model: 'catalog', savedFrame: 'first_frame', wiring: 'explicit', reason: 'corrupt' },
+  { name: 'catalog missing first_frame skips 4-image last_frame batch', model: 'catalog', savedFrame: 'first_frame', wiring: 'explicit', reason: 'missing' },
+  { name: 'catalog empty last_frame skips 4-image first_frame batch', model: 'catalog', savedFrame: 'last_frame', wiring: 'explicit', reason: 'empty' },
+  { name: 'catalog unreadable last_frame skips 4-image first_frame batch', model: 'catalog', savedFrame: 'last_frame', wiring: 'explicit', reason: 'unreadable' },
+  { name: 'catalog rejected first_frame skips 4-image last_frame batch', model: 'catalog', savedFrame: 'first_frame', wiring: 'explicit', reason: 'cross_project' },
+  { name: 'catalog missing local first_frame skips seeded 4-image batch', model: 'catalog', savedFrame: 'first_frame', wiring: 'local', reason: 'missing', seeded: true },
+  { name: 'catalog corrupt local last_frame skips seeded 4-image batch', model: 'catalog', savedFrame: 'last_frame', wiring: 'local', reason: 'corrupt', seeded: true },
+  { name: 'catalog missing legacy in frame skips seeded 4-image batch', model: 'catalog', savedFrame: 'first_frame', wiring: 'legacy', reason: 'missing', seeded: true },
+  { name: 'catalog corrupt ref_image skips 4-image first_frame batch', model: 'catalog', savedFrame: 'last_frame', wiring: 'ref_image', reason: 'corrupt' },
+  { name: 'automatic HappyWan missing local first_frame skips seeded 4-image batch', model: 'automatic', savedFrame: 'first_frame', wiring: 'local', reason: 'missing', seeded: true },
+  { name: 'automatic HappyWan rejected legacy last_frame skips seeded 4-image batch', model: 'automatic', savedFrame: 'last_frame', wiring: 'legacy', reason: 'cross_project', seeded: true },
+  { name: 'automatic HappyWan corrupt ref_image skips single-image first_frame', model: 'automatic', savedFrame: 'last_frame', wiring: 'ref_image', reason: 'corrupt', batchCount: 1 },
+  { name: 'catalog corrupt first_frame keeps ordered shared batch and upstream seed', model: 'catalog', savedFrame: 'first_frame', wiring: 'explicit', reason: 'corrupt', seeded: true, shared: true },
+  { name: 'automatic HappyWan missing local first_frame keeps ordered shared batch', model: 'automatic', savedFrame: 'first_frame', wiring: 'local', reason: 'missing', shared: true },
+  { name: 'catalog corrupt first_frame allows single-frame last_frame recovery', model: 'catalog', savedFrame: 'first_frame', wiring: 'explicit', reason: 'corrupt', batchCount: 1 },
+];
+
+for (const item of catalogPreflightCases) {
+  test(`OpenDesign frame limit preflight: ${item.name}`, async t => {
+    const { studio, state } = await createTv104Fixture(t);
+    const { store, providers, executor } = studio;
+    state.plusModels = PLUS_MEDIA_MODELS.map(model => model.model === 'magi-2'
+      ? { ...model, model: 'frame-pair', display_name: 'Frame Pair', capabilities: { ...model.capabilities, max_input_images: 2 } }
+      : model.model === 'happywan'
+        ? { ...model, capabilities: { ...model.capabilities, max_input_images: 2 } }
+        : model.model === 'nano-banana-3'
+          ? { ...model, capabilities: { edits: true, max_input_images: 4 } }
+          : model);
+    state.plusModels.push({
+      ...PLUS_MEDIA_MODELS.find(m => m.model === 'magi-2')!,
+      model: 'shared-shot',
+      display_name: 'Shared Shot',
+      capabilities: { ...PLUS_MEDIA_MODELS.find(m => m.model === 'magi-2')!.capabilities, max_input_images: 4 },
+    });
+    await providers.setActiveOpenDesignWorkspace('ws_plus');
+
+    const { project, canvas } = await store.createProject({ name: 'Catalog frame preflight' });
+    const ids = [project.id, canvas.id] as const;
+    const providerId = 'opendesign-account';
+    const role = item.wiring === 'ref_image' ? 'reference' : item.savedFrame === 'first_frame' ? 'first_frame' : 'end_frame';
+    const saved = await store.saveAssetBuffer(project.id, {
+      filename: 'saved.png', kind: 'image', role, buffer: VALID_PNG_BUFFER,
+    });
+    const absPath = await store.resolveAssetAbsolutePath(project.id, saved.relativePath);
+    if (item.reason === 'missing') await rm(absPath);
+    else if (item.reason === 'unreadable') { await rm(absPath); await mkdir(absPath); }
+    else if (item.reason === 'cross_project') saved.sourceProjectId = (await store.createProject({ name: 'Other' })).project.id;
+    else await writeFile(absPath, item.reason === 'empty' ? Buffer.alloc(0) : Buffer.from('corrupt image'));
+
+    const expected = formatMediaInputDiagnostics([{
+      name: saved.name, relativePath: saved.relativePath, kind: 'image', reason: item.reason,
+    }], 'zh-CN');
+
+    const batchCount = item.batchCount ?? 4;
+    if (item.seeded) {
+      await store.addNode(...ids, { id: 'seed', type: 'image', data: {
+        providerId, model: 'opendesign:nano-banana-3', prompt: 'Seed', batchCount: 1,
+      } });
+    }
+    await store.addNode(...ids, { id: 'batch', type: 'image', data: {
+      providerId, model: 'opendesign:nano-banana-3', prompt: 'Batch', batchCount,
+      mode: item.seeded ? 'image-to-image' : 'text-to-image',
+    } });
+    if (item.seeded) {
+      await store.connectNodes(...ids, { source: 'seed', target: 'batch' });
+    }
+
+    const mode = item.wiring === 'ref_image' ? 'image-to-video' : 'first-last-frame';
+    const { node: shot } = await store.addNode(...ids, { id: 'shot', type: 'video', data: {
+      providerId,
+      model: item.model === 'automatic' ? '' : 'opendesign:frame-pair',
+      mode,
+      prompt: 'Ocean',
+      ...(item.wiring === 'local' ? { inputAssets: [saved] } : {}),
+    } });
+
+    if (item.wiring !== 'local') {
+      await store.addNode(...ids, { id: 'saved', type: 'image', data: { status: 'completed', outputAssets: [saved] } });
+      const savedHandle = item.wiring === 'legacy' ? 'in' : item.wiring === 'ref_image' ? 'ref_image' : item.savedFrame;
+      await store.connectNodes(...ids, { source: 'saved', target: 'shot', targetHandle: savedHandle });
+    }
+    const batchHandle = item.wiring === 'ref_image' ? 'first_frame'
+      : item.savedFrame === 'first_frame' ? 'last_frame' : 'first_frame';
+    await store.connectNodes(...ids, { source: 'batch', target: 'shot', targetHandle: batchHandle });
+
+    if (item.shared) {
+      await store.addNode(...ids, { id: 'other', type: 'video', data: {
+        providerId, model: 'opendesign:shared-shot', mode: 'image-to-video', prompt: 'Shared',
+      } });
+      await store.connectNodes(...ids, { source: 'batch', target: 'other', targetHandle: 'first_frame' });
+    }
+
+    const recover = item.wiring !== 'ref_image' && batchCount === 1;
+    let seq = 0;
+    const image = t.mock.method(providers, 'generateImage', async () => {
+      if (recover) await writeFile(absPath, VALID_PNG_BUFFER);
+      return { providerId, modelId: 'opendesign:nano-banana-3', outputs: [{ buffer: makeValidPng(++seq), mimeType: 'image/png' }] };
+    });
+    const video = t.mock.method(providers, 'generateVideo');
+    const options = { all: true, canAccessProject: singleProjectInputs(project.id) };
+    const totalExecutable = (item.seeded ? 1 : 0) + 1 + 1 + (item.shared ? 1 : 0);
+    const failFast = formatWorkflowValidationIssue({ ...expected, nodeId: shot.id, nodeType: shot.type }, shot, totalExecutable);
+    await assert.rejects(executor.runWorkflow(...ids, options), { code: expected.code, message: failFast.message });
+    assert.equal(image.mock.callCount(), 0);
+    assert.equal(video.mock.callCount(), 0);
+
+    const { job, canvas: result } = await executor.runWorkflow(...ids, { ...options, stopOnError: false });
+    const data = (id: string) => result.nodes.find(node => node.id === id)!.data;
+    const expectedImageCalls = item.shared ? batchCount + (item.seeded ? 1 : 0) : recover ? 1 : 0;
+    assert.equal(image.mock.callCount(), expectedImageCalls);
+    assert.equal(data('batch').outputAssets?.length ?? 0, item.shared ? batchCount : recover ? 1 : 0);
+    if (item.seeded) assert.equal(data('seed').outputAssets?.length ?? 0, item.shared ? 1 : 0);
+    assert.equal(video.mock.callCount(), item.shared || recover ? 1 : 0);
+    if (recover) {
+      assert.equal(job.status, 'completed', job.error);
+      assert.equal(state.videoSubmissions[0].model, 'frame-pair');
+    } else {
+      assert.equal(job.status, 'error');
+      assert.equal(data('shot').errorMessage, expected.message);
+      if (item.shared) {
+        assert.equal(data('other').status, 'completed');
+        const [request] = video.mock.calls[0].arguments;
+        const paths = await Promise.all(data('batch').outputAssets!.map(asset =>
+          store.resolveAssetAbsolutePath(project.id, asset.relativePath)));
+        assert.deepEqual(request.referenceImages, paths);
+      }
+    }
   });
 }

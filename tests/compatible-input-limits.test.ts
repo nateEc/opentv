@@ -237,8 +237,7 @@ test('a missing image does not hide extra first frames from a HappyWan frame pai
   await image('Independent', 1);
   const { job, canvas } = await run(false);
   assert.deepEqual(calls, ['Independent']);
-  assert.equal(canvas.nodes.find(n => n.id === shot)!.data.errorMessage,
-    'HappyWan ' + validationMessage('video_frame_reference_conflict', 'zh-CN'));
+  assert.match(canvas.nodes.find(n => n.id === shot)!.data.errorMessage ?? '', /1\.png/);
   for (const id of [source, last]) assert.equal(job.nodeFailures?.find(f => f.nodeId === id)?.reason, 'skipped');
 });
 

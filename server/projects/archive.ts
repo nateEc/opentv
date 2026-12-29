@@ -1,6 +1,6 @@
 import { visitCanvasMedia } from './canvas-assets.ts';
 import { copyFile, link, mkdir, rm, readdir, readFile, realpath, stat, inLibrary } from './project-files.ts';
-import { collectCanvasReferencedPaths, collectSafePaths, compression, compressedStream, lightweightAssets, resolvePaddedAsset } from './archive-output.ts';
+import { captureFirstEditImages, collectCanvasReferencedPaths, collectSafePaths, compression, compressedStream, lightweightAssets, resolvePaddedAsset, rewriteCanvasEditSources, type EditSourceRef } from './archive-output.ts';
 import { cloneCanvasGraph } from './clone-canvas-graph.ts';
 import { BRAND } from '../../shared/brand.ts';
 import type { ZipFile } from 'yauzl';
@@ -304,7 +304,7 @@ async function projectArchive(
 
   const serialize = await archiveSerializer(project.rootDir);
 
-  const inlinedAssets = new Map<string, { absPath: string; targetRelPath: string; ref: AssetRef }>();
+  const inlinedAssets = new Map<string, { absPath: string; targetRoot: string; targetRelPath: string; ref: AssetRef }>();
   // An earlier import may already own the same shared path. Give this snapshot its own namespace.
   const snapshotId = randomUUID();
   const missingPath = missingPathAllocator();
@@ -327,8 +327,8 @@ async function projectArchive(
     const info = await stat(sourceAbs).catch(() => null);
     if (!info?.isFile()) return ref;
 
-    const stripped = sourcePath.replace(/^assets\//, '');
-    const targetRelPath = `assets/shared/${ref.sourceProjectId}/${snapshotId}/${stripped}`;
+    const targetRoot = `assets/shared/${ref.sourceProjectId}/${snapshotId}`;
+    const targetRelPath = `${targetRoot}/${sourcePath.replace(/^assets\//, '')}`;
     if (!isSafeArchiveRelativePath(targetRelPath)) return ref;
 
     const key = `${ref.sourceProjectId}:${sourcePath}`;
@@ -336,7 +336,7 @@ async function projectArchive(
     delete copy.sourceProjectId;
     if (!isExternalAssetUrl(copy.url)) delete copy.url;
     if (!inlinedAssets.has(key)) {
-      inlinedAssets.set(key, { absPath: sourceAbs, targetRelPath, ref: copy });
+      inlinedAssets.set(key, { absPath: sourceAbs, targetRoot, targetRelPath, ref: copy });
     }
     return copy;
   };
@@ -344,7 +344,11 @@ async function projectArchive(
   const listedCanvasFiles = new Set(project.canvases?.map((ref) => ref.file));
   const canvasRelFiles = await listCanvasRelFiles(project.rootDir, listedCanvasFiles);
   const processedCanvasFiles = new Set<string>();
-  const processedCanvases: Array<{ rel: string; canvas: CanvasDocument }> = [];
+  const processedCanvases: Array<{
+    rel: string;
+    canvas: CanvasDocument;
+    originalFirstImages: Array<EditSourceRef | undefined>;
+  }> = [];
   const assets = lightweightAssets(store, projectId);
   if (mode === 'lightweight') {
     assets.add(project, 'coverAssetPath');
@@ -356,6 +360,7 @@ async function projectArchive(
     const abs = path.join(project.rootDir, rel);
     if (!existsSync(abs)) continue;
     const normalized = storedCanvas(await readProjectFile('canvas', abs));
+    const originalFirstImages = captureFirstEditImages(normalized);
     const updatedNodes = [];
     for (const node of normalized.nodes) {
       const data = { ...node.data };
@@ -399,7 +404,7 @@ async function projectArchive(
     }
     const processedCanvas: CanvasDocument = { ...normalized, nodes: updatedNodes };
     if (mode === 'lightweight') collectCanvasReferencedPaths(processedCanvas, assets.add);
-    processedCanvases.push({ rel, canvas: processedCanvas });
+    processedCanvases.push({ rel, canvas: processedCanvas, originalFirstImages });
     processedCanvasFiles.add(rel);
   }
   const interactiveRecords = await collectInteractiveArchiveRecords(project.rootDir, mode === 'lightweight' ? assets.add : undefined, signal);
@@ -464,13 +469,8 @@ async function projectArchive(
   }
 
   const missingAssets: MissingArchiveAsset[] = [];
-  for (const { rel, canvas } of processedCanvases) {
-    for (const { data } of canvas.nodes) {
-      const mask = data.imageMask;
-      if (!mask) continue;
-      const local = inlinedAssets.get(`${mask.sourceProjectId}:${mask.source}`);
-      data.imageMask = { ...mask, source: local?.targetRelPath ?? mask.source, sourceProjectId: undefined, route: '' };
-    }
+  for (const { rel, canvas, originalFirstImages } of processedCanvases) {
+    rewriteCanvasEditSources(canvas, originalFirstImages);
     checkCanvasAssets(canvas, name => !!rootFolder.file(name), missingAssets);
     rootFolder.file(rel, serialize(canvas));
   }
@@ -480,7 +480,7 @@ async function projectArchive(
     missing: missingAssets,
   });
   for (const { rel, story } of interactiveRecords) rootFolder.file(rel, serialize(story));
-  if (missingAssets.length) throw new MissingArchiveAssetsError(missingAssets);
+  if (missingAssets.length) throw new MissingArchiveAssetsError(missingAssets.map(assets.withSourcePath));
   // Only explicit local migrations carry history. Public downloads and MCP share the safe default.
   if (includeSessions) {
     await addDirectoryToZip(rootFolder, project.rootDir, PORTABLE_SESSIONS, serialize, { signal });

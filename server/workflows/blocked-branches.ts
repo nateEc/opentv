@@ -1,21 +1,60 @@
-import { lockedReferenceImages, plannedImagePaths } from '../../shared/canvas-inputs.ts';
-import { getOrderedIncomingEntries } from '../../shared/media-refs.ts';
-import { NodeValidationError, validateCanvasNodeInputs } from '../../shared/node-validation.ts';
-import type { CanvasDocument, CanvasNode, StoryEntity } from '../../shared/types.ts';
+import { lockedReferenceImages } from '../../shared/canvas-inputs.ts';
+import { NodeValidationError } from '../../shared/node-validation.ts';
+import type { AssetRef, CanvasDocument, CanvasNode, StoryEntity } from '../../shared/types.ts';
 import { ImageLimitError } from '../providers/errors.ts';
 
 const limitCodes = new Set(['video_ref_unsupported', 'video_ref_single_image', 'video_ref_slot_limit', 'video_frame_reference_conflict']);
+const compatibleFrameError = 'Check video inputs. Supply one first frame or a separate set of reference images.';
 
-/** Only block work when no retry or upstream result can clear the image limit. */
-export function isImageLimit(error: unknown, canvas: CanvasDocument, node: CanvasNode, planned: ReadonlySet<string>): error is Error {
-  if (error instanceof ImageLimitError) return true;
-  if (!(error instanceof NodeValidationError)) return false;
-  if (limitCodes.has(error.code ?? '')) return true;
-  // Media validation runs first. A missing file can hide a frame conflict even between single-image generators.
-  if (!error.code?.startsWith('media_input_')) return false;
-  if (error.code !== 'media_input_missing' && !getOrderedIncomingEntries(canvas, node.id).some(({ source }) =>
-    planned.has(source.id) && plannedImagePaths(source).length > 1)) return false;
-  return validateCanvasNodeInputs(canvas, node, { plannedUpstreamNodeIds: planned })?.code === 'video_frame_reference_conflict';
+function isImageLimit(error: unknown): error is Error {
+  return error instanceof ImageLimitError || (error instanceof NodeValidationError && limitCodes.has(error.code ?? ''));
+}
+
+/**
+ * Preflights a video node under continue-on-error so a missing, corrupt, or
+ * rejected input cannot mask a permanent image limit while retaining the
+ * specific media error for OpenDesign frame-limit conflicts.
+ */
+export class BranchPreflight {
+  private mediaError?: NodeValidationError;
+
+  /**
+   * Reserves a synthetic slot for any unavailable direct image (explicit frame
+   * ports, local `inputAssets`, legacy `in` edges, or `ref_image`) so frame
+   * resolution and catalog limit checks still see every intended input slot.
+   */
+  reserveMissingImage<T extends { ref: AssetRef; targetHandle?: string; orderIdx: number }>(
+    entry: T,
+    planned: Array<T & { path: string }>,
+  ) {
+    planned.push({ ...entry, path: `__planned_missing_image__:${planned.length}` });
+  }
+
+  /**
+   * Captures a `media_input_*` validation error so downstream model and catalog
+   * limit checks can still determine whether the planned batch is unusable.
+   */
+  deferMediaError(error: unknown) {
+    if (!(error instanceof NodeValidationError) || !error.code?.startsWith('media_input_')) throw error;
+    this.mediaError = error;
+  }
+
+  async check(checkInputs: () => Promise<void>): Promise<Error | undefined> {
+    try {
+      await checkInputs();
+    } catch (error) {
+      if (!isImageLimit(error)) return undefined;
+      // Preserve the specific media diagnostic when an OpenDesign / HappyWan
+      // frame-limit conflict fires after a missing, corrupt, or rejected input.
+      // Keep compatible-provider and reference-to-video limit errors intact (#1068).
+      if (this.mediaError && error instanceof NodeValidationError &&
+          error.code === 'video_frame_reference_conflict' && error.message !== compatibleFrameError) {
+        return this.mediaError;
+      }
+      return error;
+    }
+    return undefined;
+  }
 }
 
 /**

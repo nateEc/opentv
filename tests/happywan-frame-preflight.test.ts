@@ -2,19 +2,21 @@ import assert from 'node:assert/strict';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { singleProjectInputs } from '../server/projects/source-access.ts';
-import { formatMediaInputDiagnostics, formatWorkflowValidationIssue, videoFrameReferenceError } from '../shared/node-validation.ts';
+import { formatMediaInputDiagnostics, formatWorkflowValidationIssue } from '../shared/node-validation.ts';
 import { VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { createTv104Fixture, PLUS_MEDIA_MODELS } from './helpers/opendesign-workspace-fixture.ts';
 
 const cases = {
   missing: 'missing', empty: 'empty', corrupt: 'corrupt', cross_project: 'cross_project', unreadable: 'unreadable',
-  multiple: 'missing', mixed: 'corrupt', automatic: 'corrupt', shared: 'corrupt', sharedMissing: 'missing', recover: 'corrupt',
+  multiple: 'missing', mixed: 'corrupt', automatic: 'corrupt', automaticMissing: 'missing', automaticRejected: 'cross_project',
+  shared: 'corrupt', sharedMissing: 'missing', recover: 'corrupt',
 } as const;
 
 for (const savedFrame of ['first_frame', 'last_frame'] as const) {
   for (const [scenario, reason] of Object.entries(cases)) {
     test(`HappyWan saved frame preflight handles ${savedFrame} ${scenario}`, async t => {
       const shared = scenario === 'shared' || scenario === 'sharedMissing';
+      const automatic = scenario === 'automatic' || scenario === 'automaticMissing' || scenario === 'automaticRejected';
       const { studio, state } = await createTv104Fixture(t);
       const { store, providers, executor } = studio;
       state.plusModels = PLUS_MEDIA_MODELS.map(model => model.model === 'magi-2'
@@ -43,7 +45,7 @@ for (const savedFrame of ['first_frame', 'last_frame'] as const) {
       } });
       await store.addNode(...ids, { id: 'saved', type: 'image', data: { status: 'completed', outputAssets: inputAssets } });
       const { node: shot } = await store.addNode(...ids, { id: 'shot', type: 'video', data: {
-        providerId, model: scenario === 'automatic' ? '' : 'opendesign:happywan', mode: 'first-last-frame', prompt: 'Waves',
+        providerId, model: automatic ? '' : 'opendesign:happywan', mode: 'first-last-frame', prompt: 'Waves',
       } });
       await store.connectNodes(...ids, { source: 'saved', target: 'shot', targetHandle: savedFrame });
       const batchFrame = savedFrame === 'first_frame' ? 'last_frame' : 'first_frame';
@@ -78,11 +80,7 @@ for (const savedFrame of ['first_frame', 'last_frame'] as const) {
         assert.equal(state.videoSubmissions[0].model, 'happywan');
       } else {
         assert.equal(job.status, 'error');
-        // Limit preflight takes precedence when a first frame resolves, even if its bytes are invalid.
-        const missingFirst = savedFrame === 'first_frame' && (reason === 'missing' || reason === 'cross_project');
-        const conflict = videoFrameReferenceError('opendesign:happywan');
-        assert.ok(conflict);
-        assert.equal(data('shot').errorMessage, missingFirst ? expected.message : conflict);
+        assert.equal(data('shot').errorMessage, expected.message);
         if (shared) {
           assert.equal(data('other').status, 'completed');
           const [request] = video.mock.calls[0].arguments;

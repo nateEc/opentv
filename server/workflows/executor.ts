@@ -33,7 +33,7 @@ import { clearFailedVideoReceipt, finishInterruptedBatch } from './receipt-prote
 import { MediaNodeBusyError, MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
 import { videoConfirmation, deliveryOrder, editReplacement, isVideoEditOrder, outstandingVideoOrder, recoveringJobId, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
 import { consumedMediaItems } from './consumed-media.ts';
-import { canSkipWork, isImageLimit, withoutBlockedBranches } from './blocked-branches.ts';
+import { BranchPreflight, canSkipWork, withoutBlockedBranches } from './blocked-branches.ts';
 import { bindExecutionProvider, requireUpscaleReview, validateBindings, validateInputMedia, type GenerationGateway, type NodeModelValidationContext } from './execution-provider.ts';
 export type { GeneratedMediaOutput, NodeModelValidationContext } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
@@ -1147,6 +1147,7 @@ export class WorkflowExecutor {
     canAccessProject?: ProjectAccess,
     signal?: AbortSignal,
     model?: ModelDescriptor,
+    branch?: BranchPreflight,
   ): Promise<{
     promptParts: string[];
     shots: EditorShot[];
@@ -1350,6 +1351,7 @@ export class WorkflowExecutor {
           this.store, entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
         );
         if (!existsSync(abs)) {
+          branch?.reserveMissingImage(entry, plannedImageEntries);
           missingDirectImages.push({
             absPath: abs,
             kind: 'image',
@@ -1367,6 +1369,7 @@ export class WorkflowExecutor {
           orderIdx: entry.orderIdx,
         });
       } catch (error) {
+        branch?.reserveMissingImage(entry, plannedImageEntries);
         missingDirectImages.push({
           absPath: entry.ref.relativePath,
           kind: 'image',
@@ -1701,19 +1704,15 @@ export class WorkflowExecutor {
     signal?: AbortSignal,
     canAccessProject?: ProjectAccess,
     referenceReview?: ReferenceReview,
-    { trace, checkingLimits }: { trace?: GenerationTrace; checkingLimits?: boolean } = {},
+    { trace, branch }: { trace?: GenerationTrace; branch?: BranchPreflight } = {},
   ) {
     const conflict = lipsyncInputConflict(canvas, effectiveNode, 'zh-CN', plannedUpstreamNodeIds);
     if (conflict) throw new NodeValidationError(conflict.message, conflict.code);
     const implicit = effectiveNode.type === 'video' && !effectiveNode.data.mode?.trim()
       ? await this.providers.implicitVideoModel?.(effectiveNode, canvas, plannedUpstreamNodeIds) : undefined;
-    const upstream = await this.collectUpstreamInputs(
-      project, canvas, effectiveNode, plannedUpstreamNodeIds, canAccessProject, signal, implicit,
-    );
-    const combinedPrompt = await this.composePrompt(
-      effectiveNode,
-      upstream.promptParts,
-    );
+    const upstream = await this.collectUpstreamInputs(project, canvas, effectiveNode, plannedUpstreamNodeIds,
+      canAccessProject, signal, implicit, branch);
+    const combinedPrompt = await this.composePrompt(effectiveNode, upstream.promptParts);
     const hasDirectOrMissingImage = upstream.directImagePaths.length > 0 || upstream.missingDirectImages.length > 0;
     const hasDirectOrMissingVideo = upstream.videoClipPaths.length > 0 || upstream.missingVideos.length > 0;
     const videoMode = effectiveNode.type === 'video'
@@ -1739,12 +1738,9 @@ export class WorkflowExecutor {
     context.referenceReview = referenceReview;
     if (context.videoInputs) trace?.frames(!!firstFramePath, !!lastFramePath);
     const hasExtraReference = upstream.referenceImagePaths.some(ref => ref !== firstFramePath && ref !== lastFramePath);
-    // A missing file can mask a permanent image limit. Fail-fast and dispatch still read the inputs.
-    const checkImageLimit = checkingLimits && (videoMode === 'reference-to-video' || (firstFramePath && hasExtraReference));
-    if (!checkImageLimit) {
-      const mediaItems = consumedMediaItems(effectiveNode, upstream, videoMode, firstFramePath, lastFramePath);
-      await generationStep('read', () => validateInputMedia(this.providers, effectiveNode, context, upstream, mediaItems, videoMode, !!implicit, signal));
-    }
+    const mediaItems = consumedMediaItems(effectiveNode, upstream, videoMode, firstFramePath, lastFramePath);
+    const readMedia = generationStep('read', () => validateInputMedia(this.providers, effectiveNode, context, upstream, mediaItems, videoMode, !!implicit, signal));
+    await (branch ? readMedia.catch(error => branch.deferMediaError(error)) : readMedia);
     const issue = validateResolvedNodeInputs({
       node: effectiveNode,
       deferImageModelCheck: Boolean(this.providers.validateMediaBindings),
@@ -3777,14 +3773,14 @@ export class WorkflowExecutor {
               await this.providers.preflightSyncVideo?.(node, { mode: resolveCanvasVideoMode(initialCanvas, node),
                 requireProvider: !!requiredProviderId, syncBinding }, options.signal);
               if (!skipsWork) continue;
-              try {
+              const branch = new BranchPreflight();
+              const failure = await branch.check(async () => {
                 const { context } = await this.prepareAndValidateNodeInputs(project, initialCanvas, node, planned,
-                  options.signal, options.canAccessProject, options.referenceReviews?.get(node.id), { checkingLimits: true });
+                  options.signal, options.canAccessProject, options.referenceReviews?.get(node.id), { branch });
                 await validateBindings(this.providers, [node], options.signal,
                   new Map([[node.id, { ...context, requireProvider: !!requiredProviderId, syncBinding }]]), undefined, true);
-              } catch (error) {
-                if (isImageLimit(error, initialCanvas, node, planned)) blocked.set(node.id, error);
-              }
+              });
+              if (failure) blocked.set(node.id, failure);
               options.signal?.throwIfAborted();
               continue;
             }

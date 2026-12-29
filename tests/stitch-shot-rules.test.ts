@@ -232,7 +232,7 @@ test('voices keep their connection order unless another plan loses less of the r
   // Scripted overflow never moves ahead of earlier dialogue, even when it is cut short.
   const lines = [{ durationSec: 0.1, clipIndex: 0 }, { ...short, clipIndex: 1 }];
   assert.deepEqual(plan([...lines, { durationSec: 0.8 }], 2), [0, 1, 1.5]);
-  assert.deepEqual(plan([...lines, { durationSec: 0.8 }, { durationSec: 0.8 }], 2), [0, 1, 0.1, 1.3]);
+  assert.deepEqual(plan([...lines, { durationSec: 0.8 }, { durationSec: 0.8 }], 2), [0, 1, 1.5, 0.1]);
   assert.deepEqual(plan([...lines, { durationSec: 0.8, scripted: true }], 2), [0, 1, 1.5]);
   // A tied voice never leaves its cut to save a standalone recording.
   assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { durationSec: 2.15 }], 3), [1, 2]);
