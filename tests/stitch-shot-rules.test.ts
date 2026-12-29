@@ -217,8 +217,8 @@ test('voices keep their connection order unless another plan loses less of the r
   const lines = [{ durationSec: 0.1, clipIndex: 0 }, { ...short, clipIndex: 1 }];
   assert.deepEqual(plan([...lines, { durationSec: 0.8 }], 2), [0, 1, 0.1]);
   assert.deepEqual(plan([...lines, { durationSec: 0.8, scripted: true }], 2), [0, 1, 1.3]);
-  // A tied voice moves later to save a recording, but never loses its own ending for one.
-  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { durationSec: 2.4 }], 3), [2.4, 0]);
+  // A tied voice never leaves its cut to save a standalone recording.
+  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { durationSec: 2.15 }], 3), [1, 1.3]);
   assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { durationSec: 2.8 }], 3), [1, 1.3]);
   assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { durationSec: 3.2 }, { ...short, clipIndex: 0 }], 3), [1, 1.3, 0]);
 });
@@ -235,10 +235,10 @@ test('surplus sound effects follow connection order when tied voices are reorder
 });
 
 test('rendered template and ZIP copies keep captions and voices after shots are removed or reordered', async t => {
-  // A long standalone voice X fits after B in E22, only before it in E25, and nowhere in E30, E31 and E35. In E32 to E34 it is overflow dialogue.
+  // The standalone voice X fits after B in E22. In E25, E30, E31 and E35 to E37 it is too long, but B keeps its cut. In E32 to E34 it is overflow dialogue.
   for (const id of ['D2', 'D3', 'M-08a', 'M-08b', 'E15', 'E16', 'E18', 'E19', 'E20', 'E21', 'E22', 'E23', 'E24', 'E25', 'E26', 'E27',
-    'E28', 'E29', 'E30', 'E31', 'E32', 'E33', 'E34', 'E35']) {
-    const { server, project, canvas, media } = await fixture(t, true, { E22: 1.5, E25: 2.4, E30: 3.2, E31: 3.2, E32: 0.6, E33: 0.6, E34: 1.1, E35: 2.8 }[id]);
+    'E28', 'E29', 'E30', 'E31', 'E32', 'E33', 'E34', 'E35', 'E36', 'E37']) {
+    const { server, project, canvas, media } = await fixture(t, true, { E22: 1.5, E25: 2.4, E30: 3.2, E31: 3.2, E32: 0.6, E33: 0.6, E34: 1.1, E35: 2.8, E36: 2.15, E37: 2.72 }[id]);
     const { store, templateStore } = server;
     const row = stitchCases.find(r => r.id === id)!;
     const { doc, body } = stitchCase(row, canvas, media);
