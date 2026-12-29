@@ -110,7 +110,7 @@
   {"id": "E27", "shots": "Az|B-", "clips": "12", "entry": "E", "voices": "XB", "connect": "XB", "script": true, "sub": "-/B", "voice": "X/B", "tracks": "X B2"},
   {"id": "E28", "shots": "A! B2", "clips": "2", "entry": "E", "voices": "B", "connect": "B", "script": true, "sub": "B", "voice": "B"},
   {"id": "E29", "shots": "A1 B! C3", "clips": "13", "entry": "E", "voices": "AC", "connect": "AC", "script": true, "sub": "A/C", "voice": "A/C"},
-  {"id": "E31", "shots": "A1 B2", "clips": "123", "entry": "E", "voices": "BXA", "connect": "BXA", "sub": "A/B/-", "voice": "A/B~X/X~X", "tracks": "A1 B2 X"},
+  {"id": "E31", "shots": "A1 B2", "clips": "123", "entry": "E", "voices": "BXA", "connect": "BXA", "sub": "A/B/-", "voice": "A/B/X~X", "tracks": "A1 B2 X"},
   {"id": "E32", "shots": "A1 B2 X-", "clips": "12", "entry": "E", "script": true, "sub": "A/B", "voice": "A/B~X", "tracks": "A1 B2 X"},
   {"id": "E33", "shots": "A1 B2 X-", "clips": "12", "entry": "E", "script": true, "voices": "BXA", "connect": "BXA", "sub": "A/B", "voice": "A/B~X", "tracks": "A1 B2 X"},
   {"id": "E34", "shots": "A1 B2 X-", "clips": "12", "entry": "E", "script": true, "voices": "BXA", "connect": "BXA", "sub": "A/B", "voice": "A/B~X", "tracks": "A1 B2 X"},

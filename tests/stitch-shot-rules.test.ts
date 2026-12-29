@@ -196,7 +196,7 @@ test('shared and template bundles keep shot links, captions and voices in anothe
   }
 });
 
-test('voices keep their connection order unless another plan loses less of the recordings', () => {
+test('voices keep their connection order, and only those that would not play move', () => {
   const cuts = [0, 1, 2, 3];
   const plan = (voices: Array<{ durationSec: number; clipIndex?: number; scripted?: boolean }>, ends = 4) => {
     const starts = scheduleVoices(voices, cuts.slice(0, ends), ends);
@@ -205,8 +205,10 @@ test('voices keep their connection order unless another plan loses less of the r
   const short = { durationSec: 0.3 };
   assert.deepEqual(plan([{ ...short }, { ...short }, { ...short }]), [0, 1, 2]);
   assert.deepEqual(plan([{ durationSec: 1.5 }, { ...short }]), [0, 1.5]);
-  // Tied voices swap places to follow the cuts. Overflow dialogue still comes last.
-  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short, clipIndex: 0 }, { ...short }], 2), [1, 0, 1.5]);
+  // Tied voices swap places to follow the cuts. A voice that would not play takes a gap, but overflow dialogue comes last.
+  const swappedPair = [{ ...short, clipIndex: 1 }, { ...short, clipIndex: 0 }];
+  assert.deepEqual(plan([...swappedPair, { ...short }], 2), [1, 0, 0.3]);
+  assert.deepEqual(plan([...swappedPair, { ...short, scripted: true }], 2), [1, 0, 1.3]);
   // Opening narration that fits stays first.
   assert.deepEqual(plan([{ durationSec: 0.84 }, { ...short, clipIndex: 2 }, { ...short, clipIndex: 1 }]), [0, 2, 1]);
   assert.deepEqual(plan([{ ...short }, { ...short, clipIndex: 2 }, { ...short }, { ...short, clipIndex: 1 }]), [0, 2, 3, 1]);
@@ -223,6 +225,11 @@ test('voices keep their connection order unless another plan loses less of the r
   const swappedLines = [{ ...short, clipIndex: 2 }, { ...short, clipIndex: 1 }];
   assert.deepEqual(plan([{ durationSec: 1.019 }, ...swappedLines]), [0, 2, 1.019]);
   assert.deepEqual(plan([{ durationSec: 0.8 }, { durationSec: 0.8 }, ...swappedLines]), [0, 3, 2, 1]);
+  // A closing voice that runs slightly over leaves the others in place, also when dialogue swaps.
+  const nine = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  const movie = [...Array.from({ length: 6 }, () => ({ ...short })), { ...short, clipIndex: 7 }, { ...short, clipIndex: 6 }, { durationSec: 1.02 }];
+  const placed = scheduleVoices(movie, nine, 9);
+  assert.deepEqual(movie.map(voice => placed.get(voice)), [0, 1, 2, 3, 4, 5, 7, 6, 8]);
   // A voice between two swapped ones cannot take the later one's cut.
   assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { ...short }, { ...short, clipIndex: 0 }]), [1, 2, 0]);
   // Only a voice that would not play at all takes a gap. The others stay put.
@@ -237,7 +244,7 @@ test('voices keep their connection order unless another plan loses less of the r
   // A tied voice never leaves its cut to save a standalone recording.
   assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { durationSec: 2.15 }], 3), [1, 2]);
   assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { durationSec: 2.8 }], 3), [1, 2]);
-  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { durationSec: 3.2 }, { ...short, clipIndex: 0 }], 3), [1, 1.3, 0]);
+  assert.deepEqual(plan([{ ...short, clipIndex: 1 }, { durationSec: 3.2 }, { ...short, clipIndex: 0 }], 3), [1, 2, 0]);
 });
 
 test('surplus sound effects follow connection order when tied voices are reordered', async () => {
